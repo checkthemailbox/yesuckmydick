@@ -830,7 +830,7 @@ namespace SummerSync.Core.Net
                 Rename(LocalPlayerId, name);
                 return true;
             }
-            if (requestedBuild != config.ModVersion) return false;
+            if (requestedBuild != config.ModVersion && requestedBuild != Protocol.RenameBuild) return false;
             message.Reset();
             message.WriteByte(Protocol.MessageRename);
             message.WriteString(name);

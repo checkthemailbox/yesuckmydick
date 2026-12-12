@@ -27,7 +27,7 @@ namespace SummerSync.Core.Net
         public const string Usage =
             "ss status | loopback | host | invite | leave\n"
             + "ss udphost [port] [lan]     host on UDP; 'lan' also accepts other machines\n"
-            + "ss udpjoin [address] [port] join a UDP host; default is this machine\n"
+            + "ss udpjoin [address|domain[:port]] [port] join a UDP host; default is this machine\n"
             + "ss sim <latency ms> [jitter ms] [loss %] | ss sim off";
 
         private NetCommand(NetCommandKind kind)
@@ -119,23 +119,60 @@ namespace SummerSync.Core.Net
                 return Fail(NetCommandKind.JoinUdp, "Too many arguments: expected an address and a port at most.");
             }
 
+            string host = null;
+            bool hostGiven = false;
+            bool portGiven = false;
             for (int i = 1; i < args.Length; i++)
             {
                 int port;
-                if (args[i].IndexOf('.') >= 0)
+                if (args[i].IndexOf(':') >= 0)
                 {
-                    command.Address = args[i];
+                    if (hostGiven || portGiven)
+                    {
+                        return Fail(NetCommandKind.JoinUdp, "Give the host and port only once.");
+                    }
+
+                    ServerEndpoint combined;
+                    if (!ServerAddress.TryParse(args[i], null, out combined))
+                    {
+                        return Fail(NetCommandKind.JoinUdp, "'" + args[i] + "' is not a valid IPv4 address, domain or port.");
+                    }
+
+                    host = combined.Host;
+                    command.Port = combined.Port;
+                    hostGiven = true;
+                    portGiven = true;
                 }
                 else if (TryParsePort(args[i], out port))
                 {
+                    if (portGiven)
+                    {
+                        return Fail(NetCommandKind.JoinUdp, "Give the port only once.");
+                    }
+
                     command.Port = port;
+                    portGiven = true;
                 }
                 else
                 {
-                    return Fail(NetCommandKind.JoinUdp, "'" + args[i] + "' is neither an IPv4 address nor a port (1 to 65535).");
+                    if (hostGiven)
+                    {
+                        return Fail(NetCommandKind.JoinUdp, "Give the host only once.");
+                    }
+
+                    host = args[i];
+                    hostGiven = true;
                 }
             }
 
+            ServerEndpoint endpoint;
+            if (!ServerAddress.TryParse(host ?? DefaultAddress, command.Port.ToString(CultureInfo.InvariantCulture), out endpoint))
+            {
+                return Fail(NetCommandKind.JoinUdp, "'" + host + "' is not a valid IPv4 address or domain.");
+            }
+
+            command.Address = endpoint.Host;
+            command.Port = endpoint.Port;
             return command;
         }
 

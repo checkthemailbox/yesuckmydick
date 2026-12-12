@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Text;
 using Steamworks;
 using SummerSync.Core;
@@ -41,8 +42,10 @@ namespace SummerSync.Unity.Net
         private SteamLobby lobby;
         private SteamTransport steamTransport;
         private LakeTransport lake;
+        private DnsLookup pendingLookup;
         public int HostingPort { get; private set; }
         public string LastDisconnect { get; private set; }
+        public bool ResolvingJoin => pendingLookup != null;
         private double nextSteamCheck;
         private bool suspended;
 
@@ -128,6 +131,7 @@ namespace SummerSync.Unity.Net
                 TryAttachSteam();
             }
 
+            FinishDnsLookup(now);
             bool waiting = lake != null && !lake.Registered;
             manager.Update(now);
             if (lake != null && lake.TimedOut)
@@ -266,13 +270,57 @@ namespace SummerSync.Unity.Net
                 return;
             }
 
-            IPAddress host;
-            if (!IPAddress.TryParse(address, out host) || host.AddressFamily != AddressFamily.InterNetwork)
+            ServerEndpoint endpoint;
+            if (!ServerAddress.TryParse(address, port.ToString(System.Globalization.CultureInfo.InvariantCulture), out endpoint))
             {
-                Report(LogLevel.Error, "'" + address + "' is not an IPv4 address.");
+                LastDisconnect = "invalid server address";
+                Report(LogLevel.Error, "'" + address + "' is not a valid IPv4 address or domain.");
                 return;
             }
 
+            if (endpoint.IsLiteral)
+            {
+                StartUdpClient(endpoint.Literal, endpoint.Port, endpoint.Host);
+            }
+            else
+            {
+                BeginDnsJoin(endpoint);
+            }
+        }
+
+        private void BeginDnsJoin(ServerEndpoint endpoint)
+        {
+            var lookup = new DnsLookup { Endpoint = endpoint, Deadline = Now + 10 };
+            LastDisconnect = null;
+            if (!ThreadPool.QueueUserWorkItem(lookup.Resolve))
+            {
+                LastDisconnect = "could not start DNS lookup";
+                Report(LogLevel.Error, LastDisconnect);
+                return;
+            }
+            pendingLookup = lookup;
+            Notify("Resolving " + endpoint.Host + "...");
+        }
+
+        private void FinishDnsLookup(double now)
+        {
+            var lookup = pendingLookup;
+            if (lookup == null) return;
+            bool done = lookup.Done;
+            if (!done && now < lookup.Deadline) return;
+            pendingLookup = null;
+            if (!done || lookup.Address == null)
+            {
+                LastDisconnect = done ? lookup.Error : "DNS lookup timed out for " + lookup.Endpoint.Host;
+                Report(LogLevel.Error, LastDisconnect);
+                return;
+            }
+            if (!manager.IsActive && !suspended)
+                StartUdpClient(lookup.Address, lookup.Endpoint.Port, lookup.Endpoint.Host);
+        }
+
+        private void StartUdpClient(IPAddress host, int port, string hostName)
+        {
             try
             {
                 // A socket bound to the loopback address cannot reach other machines, and one bound to every
@@ -280,17 +328,43 @@ namespace SummerSync.Unity.Net
                 var transport = new UdpTransport(IPAddress.IsLoopback(host) ? IPAddress.Loopback : IPAddress.Any, 0);
                 manager.LocalMods = ModNotices.Declared();
                 manager.StartClient(transport, UdpTransportName, UdpTransport.PeerId(host, port), PlayerName());
-                OnStarted("Joining " + host + ":" + port + " over UDP...");
+                string target = hostName == host.ToString() ? hostName : hostName + " (" + host + ")";
+                OnStarted("Joining " + target + ":" + port + " over UDP...");
             }
             catch (Exception exception)
             {
+                LastDisconnect = "could not start the UDP connection";
                 Fail("Could not join over UDP", exception, true);
             }
         }
 
+        /// <summary>Cancels a name lookup or a UDP client that has not finished joining.</summary>
+        public void CancelJoin()
+        {
+            if (ResolvingJoin)
+            {
+                CancelResolution();
+                Notify("Join canceled.");
+            }
+            else if (manager.IsActive && manager.Mode == NetworkMode.Client && manager.TransportName == UdpTransportName)
+            {
+                manager.Stop();
+            }
+        }
+
+        private void CancelResolution()
+        {
+            // The worker only writes to its own lookup, so late answers cannot start another join.
+            pendingLookup = null;
+        }
+
         public void Leave()
         {
-            if (manager.IsActive)
+            if (ResolvingJoin)
+            {
+                CancelJoin();
+            }
+            else if (manager.IsActive)
             {
                 manager.Stop();
             }
@@ -325,6 +399,7 @@ namespace SummerSync.Unity.Net
         public void Shutdown(string why)
         {
             suspended = true;
+            CancelResolution();
             if (manager.IsActive)
             {
                 log.Info(LogCategory.Net, "Closing the session: " + why + ".");
@@ -343,6 +418,7 @@ namespace SummerSync.Unity.Net
         /// <summary>Drops the session after an unexpected failure, without letting a second failure escape.</summary>
         public void AbortSession()
         {
+            CancelResolution();
             try
             {
                 if (manager.IsActive)
@@ -553,6 +629,7 @@ namespace SummerSync.Unity.Net
 
         private void OnJoinRequested(ulong lobbyId)
         {
+            CancelResolution();
             if (manager.Mode == NetworkMode.LoopbackTest)
             {
                 manager.Stop();
@@ -578,6 +655,7 @@ namespace SummerSync.Unity.Net
 
         private void OnJoinedAsGuest(ulong host)
         {
+            CancelResolution();
             if (manager.IsActive)
             {
                 log.Warning(LogCategory.Net, "Entered a Steam lobby while a session is running; staying in the current session.");
@@ -796,6 +874,12 @@ namespace SummerSync.Unity.Net
 
         private bool RequireOffline(string action)
         {
+            if (ResolvingJoin)
+            {
+                Report(LogLevel.Warning, "Cannot " + action + ": still resolving " + pendingLookup.Endpoint + ". Cancel or wait for that join first.");
+                return false;
+            }
+
             if (!manager.IsActive)
             {
                 return true;
@@ -878,6 +962,21 @@ namespace SummerSync.Unity.Net
             {
                 log.Warning(LogCategory.Net, "Could not identify the game build: " + exception.Message);
                 return Application.unityVersion + "/unknown";
+            }
+        }
+
+        private sealed class DnsLookup
+        {
+            public ServerEndpoint Endpoint;
+            public double Deadline;
+            public IPAddress Address;
+            public string Error;
+            public volatile bool Done;
+
+            public void Resolve(object state)
+            {
+                ServerAddress.TryResolveIPv4(Endpoint, out Address, out Error);
+                Done = true;
             }
         }
 

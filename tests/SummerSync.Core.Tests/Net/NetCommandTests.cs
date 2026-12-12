@@ -78,6 +78,11 @@ public class NetCommandTests
     [InlineData(new[] { "udpjoin", "30000" }, "127.0.0.1", 30000)]
     [InlineData(new[] { "udpjoin", "192.168.1.20" }, "192.168.1.20", DefaultPort)]
     [InlineData(new[] { "udpjoin", "192.168.1.20", "30000" }, "192.168.1.20", 30000)]
+    [InlineData(new[] { "udpjoin", "example.com" }, "example.com", DefaultPort)]
+    [InlineData(new[] { "udpjoin", "example.com", "30000" }, "example.com", 30000)]
+    [InlineData(new[] { "udpjoin", "example.com:30001" }, "example.com", 30001)]
+    [InlineData(new[] { "udpjoin", "localhost" }, "localhost", DefaultPort)]
+    [InlineData(new[] { "udpjoin", "LAN-PC" }, "lan-pc", DefaultPort)]
     public void Udp_join_defaults_to_this_machine(string[] args, string address, int port)
     {
         NetCommand command = Parse(args);
@@ -89,7 +94,10 @@ public class NetCommandTests
     [Fact]
     public void Udp_join_rejects_nonsense()
     {
-        Assert.NotNull(Parse("udpjoin", "somewhere").Error);
+        Assert.NotNull(Parse("udpjoin", "bad_host").Error);
+        Assert.NotNull(Parse("udpjoin", "example.com:abc").Error);
+        Assert.NotNull(Parse("udpjoin", "example.com", "other.com").Error);
+        Assert.NotNull(Parse("udpjoin", "example.com:27016", "27017").Error);
         Assert.NotNull(Parse("udpjoin", "1.2.3.4", "5", "6").Error);
     }
 

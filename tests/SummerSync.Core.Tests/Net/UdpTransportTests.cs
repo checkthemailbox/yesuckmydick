@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 
@@ -18,9 +19,76 @@ public class UdpTransportTests
     [InlineData("0.0.0.0", "27842")]
     [InlineData("255.255.255.255", "27842")]
     [InlineData("127.0.0.1:22:55", "27842")]
+    [InlineData("bad_host", "27842")]
+    [InlineData("0x7f000001", "27842")]
+    [InlineData("bad..host", "27842")]
+    [InlineData("-bad.host", "27842")]
+    [InlineData("bad-.host", "27842")]
+    [InlineData("bad host", "27842")]
+    [InlineData("[::1]", "27842")]
+    [InlineData("::1", "27842")]
+    [InlineData("example.com:notaport", "27842")]
     public void Browser_rejects_ambiguous_or_unusable_endpoints(string address, string port)
     {
         Assert.False(ServerAddress.TryParse(address, port, out _));
+    }
+
+    [Theory]
+    [InlineData("localhost", "27842", "localhost", 27842)]
+    [InlineData("example.com", "27016", "example.com", 27016)]
+    [InlineData("EXAMPLE.com:27017", "1", "example.com", 27017)]
+    [InlineData("my-server.example.com.", "27842", "my-server.example.com", 27842)]
+    [InlineData("LAN-PC", "27842", "lan-pc", 27842)]
+    public void Browser_accepts_domain_endpoints(string address, string port, string host, int expectedPort)
+    {
+        Assert.True(ServerAddress.TryParse(address, port, out var endpoint));
+        Assert.False(endpoint.IsLiteral);
+        Assert.Equal(host, endpoint.Host);
+        Assert.Equal(expectedPort, endpoint.Port);
+        Assert.Equal(endpoint, ServerAddress.TryParse(endpoint.ToString(), null, out var saved) ? saved : null);
+    }
+
+    [Fact]
+    public void Localhost_resolves_to_ipv4_without_external_dns()
+    {
+        Assert.True(ServerAddress.TryParse("localhost:27842", null, out var endpoint));
+        Assert.True(ServerAddress.TryResolveIPv4(endpoint, out var address, out string error), error);
+        Assert.Equal(AddressFamily.InterNetwork, address.AddressFamily);
+        Assert.Equal(127, address.GetAddressBytes()[0]);
+
+        Assert.True(ServerAddress.TryParse("127.0.0.1:27842", null, out var literal));
+        Assert.True(ServerAddress.TryResolveIPv4(literal, out address, out _));
+        Assert.Equal(IPAddress.Loopback, address);
+    }
+
+    [Fact]
+    public void A_domain_join_uses_the_resolved_ipv4_for_a_real_udp_session()
+    {
+        using var listener = new UdpTransport(IPAddress.Loopback, 0);
+        using var socket = new UdpTransport(IPAddress.Loopback, 0);
+        Assert.True(ServerAddress.TryParse("localhost", listener.LocalPort.ToString(), out var endpoint));
+        Assert.False(endpoint.IsLiteral);
+        Assert.True(ServerAddress.TryResolveIPv4(endpoint, out var address, out string error), error);
+
+        var host = new NetworkManager(new Logger()) { ModVersion = "lake0500", GameVersion = "test" };
+        var guest = new NetworkManager(new Logger()) { ModVersion = "lake0500", GameVersion = "test" };
+        try
+        {
+            host.StartHost(listener, "udp", "Host");
+            guest.StartClient(socket, "udp", UdpTransport.PeerId(address, endpoint.Port), "Guest");
+            var watch = Stopwatch.StartNew();
+            Assert.True(WaitFor(() =>
+            {
+                host.Update(watch.Elapsed.TotalSeconds);
+                guest.Update(watch.Elapsed.TotalSeconds);
+                return guest.Session.State == SessionState.Connected && host.Session.Players.Count == 2;
+            }));
+        }
+        finally
+        {
+            guest.Stop();
+            host.Stop();
+        }
     }
 
     [Fact]
@@ -37,7 +105,7 @@ public class UdpTransportTests
         try
         {
             host.StartHost(listener, "udp", "Host");
-            guest.StartClient(socket, "udp", UdpTransport.PeerId(saved.Address, saved.Port), "Guest");
+            guest.StartClient(socket, "udp", UdpTransport.PeerId(saved.Literal, saved.Port), "Guest");
             var watch = Stopwatch.StartNew();
             Assert.True(WaitFor(() =>
             {

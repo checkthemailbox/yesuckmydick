@@ -23,8 +23,9 @@ namespace SummerSync.Core.Net
         public const byte MessageTestUnreliable = 5;
         public const byte MessageRename = 6;
 
-        public const string NamesBuild = "v0.2.43-lake0400";
-        internal static readonly string[] EarlierBuilds = { "v0.2.43-lake0300", "v0.2.43-lake0200" };
+        public const string NamesBuild = "v0.2.43-lake0500";
+        public const string RenameBuild = "v0.2.43-lake0400";
+        internal static readonly string[] EarlierBuilds = { "v0.2.43-lake0400", "v0.2.43-lake0300", "v0.2.43-lake0200" };
 
         public static string DisplayName(string value)
         {

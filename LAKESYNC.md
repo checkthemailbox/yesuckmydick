@@ -1,4 +1,4 @@
-# LakeSync 0.4: multiplayer names
+# LakeSync 0.5: domain joining
 
 This is a modified version of Julian's
 [SummerSync 0.2.43](https://github.com/ExLizer/SummerSync/tree/e4d2e7c30035a940574f432e9f0e0183f0081a88),
@@ -13,7 +13,7 @@ press **Enter** to save or **Esc** to cancel. Use up to 24 letters, digits,
 spaces or `. _ - '`, within 64 UTF-8 bytes. The mod stores `display-name.txt`
 in its settings directory. This does not change your Steam profile or licence.
 
-With a 0.4 host, names update in the lobby, new chat messages and 0.4
+With a 0.4 or 0.5 host, names update in the lobby, new chat messages and 0.4+
 overhead labels. LakeSync 0.2 and 0.3 clients receive the roster update but
 may keep the previous overhead label until a rejoin. On a 0.2 or 0.3 host,
 choose your name before joining or reconnect after saving. The 0.1 prototype
@@ -28,19 +28,28 @@ uses a different protocol. Game builds still have to match.
    `WINEDLLOVERRIDES="winhttp=n,b" %command%` so the loader can start.
    Start the game from Steam.
 2. Host: select **Servers** in the main menu, choose a UDP port (default
-   `27842`), then **Host on this port**. Pick a save and confirm. The IP
+   `27842`), then **Host on this port**. Pick a save and confirm. The host
    field is for joining only. The original **Host** button uses Steam.
-3. Give your friends the IPv4 address they can reach you on and the UDP port.
-   Restrict incoming UDP to trusted friends. Direct hosting listens on all
-   IPv4 interfaces and has no password or encryption. Prefer a LAN or private
-   VPN. Do not publish the address or use an unrestricted public port.
-4. Guests: open **Servers**, paste `IP:port` (for example `192.168.1.20:27842`)
-   or fill in both fields, then select **Join**. Wait for the host's save to
-   arrive before selecting **Enter Game**. **Esc** cancels a pending connection.
+3. Give your friends the IPv4 address or domain name they can reach you on,
+   plus the UDP port. A domain can be a public name, dynamic-DNS name or LAN
+   host name. Restrict incoming UDP to trusted friends. Direct hosting listens
+   on all IPv4 interfaces and has no password or encryption. Prefer a LAN or
+   private VPN. Do not publish the address or use an unrestricted public port.
+4. Guests: open **Servers**, paste `host:port` (for example
+   `play.example.com:27842` or `192.168.1.20:27842`) or fill in both fields, then
+   select **Join**. Wait for the host's save to arrive before selecting
+   **Enter Game**. **Esc** cancels a pending lookup or connection.
 5. **Save** bookmarks an address. Successful connections also move to the
-   top. The five most recent entries are kept in `servers.txt` in the mod's
-   settings directory. **Forget** removes an entry. No public directory or
-   automatic discovery is involved.
+   top. The five most recent entries are kept as host names, not resolved IPs,
+   in `servers.txt` in the mod's settings directory, so dynamic DNS is looked
+   up again on every join. **Forget** removes an entry. No public directory
+   or automatic discovery is involved.
+
+Only the joining guest needs 0.5 for domain lookup; it resolves the first
+IPv4 address returned by DNS and then uses the same UDP protocol as before.
+IPv6-only hosts are not supported. From the console, use
+`ss udpjoin play.example.com 27842` or `ss udpjoin play.example.com:27842`.
+The console defaults to 27016 if you omit the port. Use the host's actual port.
 
 Direct play needs no Python process. The host runs the game simulation.
 Only the host saves. Closing the host game ends the session.
@@ -88,9 +97,11 @@ The in-game checklist has not been run. Not all NPC behavior is covered.
 
 ## Source and changes
 
-Changes on 2026-12-12: added the multiplayer name editor and roster updates,
-the direct UDP server browser, saved addresses,
-connection validation, socket tests, the Python relay, LakeTransport, `ss lake`,
+Changes on 2026-12-12: added domain-name resolution for direct joining,
+asynchronous DNS lookups, domain bookmarks and console parsing, the
+multiplayer name editor and roster updates, the direct UDP server browser,
+saved addresses, connection validation, socket tests, the Python relay,
+LakeTransport, `ss lake`,
 relay connection reporting and a three-peer integration test. Changed the
 build marker and lobby status. Disabled upstream update checks and report
 uploads for this fork. SummerSync provides the game bindings, world replication,
@@ -102,7 +113,7 @@ From the source root set `MSC_GAME_PATH` to the game directory, then run:
 
 ```sh
 dotnet build src/SummerSync.Mod -c Release -p:SummerSyncEdition=Public \
-  -p:InformationalVersion=0.2.43+lake0400 -p:IncludeSourceRevisionInInformationalVersion=false
+  -p:InformationalVersion=0.2.43+lake0500 -p:IncludeSourceRevisionInInformationalVersion=false
 dotnet test tests/SummerSync.Core.Tests
 dotnet run --project tools/SummerSync.AsmInspect -- verify-refs \
   --against "$MSC_GAME_PATH/mysummercar_Data/Managed" \

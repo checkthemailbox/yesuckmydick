@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 using SummerSync.Core.Ui;
@@ -34,7 +33,7 @@ namespace SummerSync.Unity.Menu
                 if (!File.Exists(serverFile)) return;
                 foreach (string entry in File.ReadAllLines(serverFile))
                 {
-                    if (ServerAddress.TryParse(entry, null, out IPEndPoint endpoint) && !servers.Contains(endpoint.ToString()))
+                    if (ServerAddress.TryParse(entry, null, out ServerEndpoint endpoint) && !servers.Contains(endpoint.ToString()))
                         servers.Add(endpoint.ToString());
                     if (servers.Count == ServerLimit) break;
                 }
@@ -64,14 +63,14 @@ namespace SummerSync.Unity.Menu
 
         private void ConnectTo(string input, bool saveOnly)
         {
-            if (network.Manager.IsActive || joining != null) return;
-            if (!ServerAddress.TryParse(input, port, out IPEndPoint endpoint))
+            if (network.Manager.IsActive || network.ResolvingJoin || joining != null) return;
+            if (!ServerAddress.TryParse(input, port, out ServerEndpoint endpoint))
             {
-                Say("Enter an IPv4 address and port 1-65535.", "Ingresá la IP y un puerto del 1 al 65535.", true);
+                Say("Enter an IPv4 address or domain and port 1-65535.", "Ingresá una IP o dominio y un puerto del 1 al 65535.", true);
                 return;
             }
             Hush();
-            address = endpoint.Address.ToString();
+            address = endpoint.Host;
             port = endpoint.Port.ToString(CultureInfo.InvariantCulture);
             if (saveOnly)
             {
@@ -79,8 +78,8 @@ namespace SummerSync.Unity.Menu
                 return;
             }
 
-            network.JoinUdp(address, endpoint.Port);
-            if (network.Manager.Mode == NetworkMode.Client) joining = endpoint.ToString();
+            network.JoinUdp(endpoint.Host, endpoint.Port);
+            if (network.Manager.Mode == NetworkMode.Client || network.ResolvingJoin) joining = endpoint.ToString();
             else Say("Could not start the connection. Check F12.", "No se pudo conectar. Revisá F12.", true);
         }
 
@@ -91,7 +90,8 @@ namespace SummerSync.Unity.Menu
                 if (network.Manager.IsActive) Close();
                 return;
             }
-            if (network.Manager.Mode != NetworkMode.Client)
+            if (network.ResolvingJoin) return;
+            if (network.Manager.Mode != NetworkMode.Client || network.Manager.TransportName != Net.NetworkController.UdpTransportName)
             {
                 joining = null;
                 Say("Join failed: " + network.LastDisconnect, "Falló la conexión: " + network.LastDisconnect, true);
@@ -108,7 +108,7 @@ namespace SummerSync.Unity.Menu
         {
             if (joining == null) return;
             joining = null;
-            if (network.Manager.Mode == NetworkMode.Client) network.Leave();
+            network.CancelJoin();
         }
 
         private void DrawServers()
@@ -118,7 +118,7 @@ namespace SummerSync.Unity.Menu
             float width = Mathf.Min(Screen.width - gap * 2, Kit.U(880));
             float height = Kit.RowOf(UiRole.Title) + Kit.U(36) + 11 * row + 9 * gap;
             Rect body = Kit.Window(new Rect((Screen.width - width) / 2, (Screen.height - height) / 2, width, height),
-                Kit.Of(Texts.Pick("Servers", "Servidores")), Kit.Of("LakeSync 0.4"));
+                Kit.Of(Texts.Pick("Servers", "Servidores")), Kit.Of("LakeSync 0.5"));
             Event key = Event.current;
             bool busy = joining != null;
             if (key.type == EventType.KeyDown && key.keyCode == KeyCode.Escape)
@@ -135,19 +135,19 @@ namespace SummerSync.Unity.Menu
             float middle = right - gap - action;
             float portX = middle - gap - Kit.U(132);
             float y = body.y;
-            Kit.Heading(new Rect(body.x, y, portX - gap - body.x, row), Kit.Of(Texts.Pick("Host IPv4", "IP del anfitrión")));
+            Kit.Heading(new Rect(body.x, y, portX - gap - body.x, row), Kit.Of(Texts.Pick("Host or domain", "IP o dominio")));
             Kit.Heading(new Rect(portX, y, Kit.U(132), row), Kit.Of(Texts.Pick("UDP port", "Puerto UDP")));
             y += row;
             GUI.SetNextControlName("LakeAddress");
-            string typed = Kit.Field(new Rect(body.x, y, portX - gap - body.x, row), address, 32);
+            string typed = Kit.Field(new Rect(body.x, y, portX - gap - body.x, row), address, 260);
             GUI.SetNextControlName("LakePort");
             string typedPort = Kit.Field(new Rect(portX, y, Kit.U(132), row), port, 8);
             if (typed != address || typedPort != port)
             {
                 Hush();
-                if (typed.Length > address.Length + 1 && typed.Contains(":") && ServerAddress.TryParse(typed, null, out IPEndPoint pasted))
+                if (typed.Length > address.Length + 1 && typed.Contains(":") && ServerAddress.TryParse(typed, null, out ServerEndpoint pasted))
                 {
-                    typed = pasted.Address.ToString();
+                    typed = pasted.Host;
                     typedPort = pasted.Port.ToString(CultureInfo.InvariantCulture);
                 }
                 address = typed;
@@ -166,9 +166,10 @@ namespace SummerSync.Unity.Menu
                 ConnectTo(address, false);
             }
             y += row + gap;
-            string status = joining != null ? Texts.Pick("Connecting to ", "Conectando a ") + joining :
-                Message ?? Texts.Pick("Paste an address like 192.168.1.20:27842 or enter both fields.",
-                    "Pegá una dirección como 192.168.1.20:27842 o completá ambos campos.");
+            string status = joining != null
+                ? (network.ResolvingJoin ? Texts.Pick("Resolving ", "Resolviendo ") : Texts.Pick("Connecting to ", "Conectando a ")) + joining
+                : Message ?? Texts.Pick("Enter an IP or domain, or paste play.example.com:27842.",
+                    "Ingresá una IP o dominio, o pegá play.example.com:27842.");
             Kit.Cell(new Rect(body.x, y, body.width, row), Kit.Of(status), Message == null ? UiColors.Muted : UiColors.Warning);
             y += row + gap;
             Kit.Heading(new Rect(body.x, y, body.width, row), Kit.Of(serverFile == null
@@ -182,7 +183,7 @@ namespace SummerSync.Unity.Menu
                 float top = y + i * (row + gap);
                 string entry = servers[i];
                 Kit.Table(new Rect(body.x, top, middle - body.x - gap, row));
-                Kit.Body(new Rect(body.x + gap, top, middle - body.x - 2 * gap, row), Kit.Of(entry), UiColors.White);
+                Kit.Cell(new Rect(body.x + gap, top, middle - body.x - 2 * gap, row), Kit.Of(entry), UiColors.White);
                 if (Kit.Button(new Rect(middle, top, action, row), Texts.Pick("Forget", "Quitar")))
                 {
                     StoreServers(entry, true);
