@@ -21,6 +21,21 @@ namespace SummerSync.Core.Net
         public const byte MessageTimeResponse = 3;
         public const byte MessageTestReliable = 4;
         public const byte MessageTestUnreliable = 5;
+        public const byte MessageRename = 6;
+
+        public const string NamesBuild = "v0.2.43-lake0400";
+        internal static readonly string[] EarlierBuilds = { "v0.2.43-lake0300", "v0.2.43-lake0200" };
+
+        public static string DisplayName(string value)
+        {
+            string name = (value ?? string.Empty).Trim();
+            if (name.Length > 24 || Encoding.UTF8.GetByteCount(name) > MaxNameBytes) return string.Empty;
+            foreach (char c in name)
+            {
+                if (!char.IsLetterOrDigit(c) && " ._-'".IndexOf(c) < 0) return string.Empty;
+            }
+            return name;
+        }
 
         /// <summary>Message types below this belong to the session layer; the game uses this value and above.</summary>
         public const byte FirstUserMessage = 32;

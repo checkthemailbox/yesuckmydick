@@ -8,6 +8,51 @@ namespace SummerSync.Core.Tests.Net;
 /// <summary>These use real sockets on the loopback interface, so they run in real time.</summary>
 public class UdpTransportTests
 {
+    [Theory]
+    [InlineData("", "27842")]
+    [InlineData("10.0.0.2", "0")]
+    [InlineData("10.0.0.2:65536", "27842")]
+    [InlineData("192.168.1.001", "80")]
+    [InlineData("1.2.3.256", "65535")]
+    [InlineData("127.1", "27842")]
+    [InlineData("0.0.0.0", "27842")]
+    [InlineData("255.255.255.255", "27842")]
+    [InlineData("127.0.0.1:22:55", "27842")]
+    public void Browser_rejects_ambiguous_or_unusable_endpoints(string address, string port)
+    {
+        Assert.False(ServerAddress.TryParse(address, port, out _));
+    }
+
+    [Fact]
+    public void Browser_joins_the_port_in_a_pasted_address_and_can_reuse_a_saved_entry()
+    {
+        using var listener = new UdpTransport(IPAddress.Loopback, 0);
+        using var socket = new UdpTransport(IPAddress.Loopback, 0);
+        Assert.True(ServerAddress.TryParse("127.0.0.1", listener.LocalPort.ToString(), out var separate));
+        Assert.True(ServerAddress.TryParse($" 127.0.0.1:{listener.LocalPort} ", "1", out var pasted));
+        Assert.True(ServerAddress.TryParse(pasted.ToString(), null, out var saved));
+        Assert.Equal(separate, saved);
+        var host = new NetworkManager(new Logger()) { ModVersion = "lake0300", GameVersion = "test" };
+        var guest = new NetworkManager(new Logger()) { ModVersion = "lake0300", GameVersion = "test" };
+        try
+        {
+            host.StartHost(listener, "udp", "Host");
+            guest.StartClient(socket, "udp", UdpTransport.PeerId(saved.Address, saved.Port), "Guest");
+            var watch = Stopwatch.StartNew();
+            Assert.True(WaitFor(() =>
+            {
+                host.Update(watch.Elapsed.TotalSeconds);
+                guest.Update(watch.Elapsed.TotalSeconds);
+                return guest.Session.State == SessionState.Connected && host.Session.Players.Count == 2;
+            }));
+        }
+        finally
+        {
+            guest.Stop();
+            host.Stop();
+        }
+    }
+
     private static bool WaitFor(Func<bool> condition, int timeoutMs = 3000)
     {
         var watch = Stopwatch.StartNew();

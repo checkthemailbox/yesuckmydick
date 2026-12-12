@@ -41,6 +41,8 @@ namespace SummerSync.Unity.Net
         private SteamLobby lobby;
         private SteamTransport steamTransport;
         private LakeTransport lake;
+        public int HostingPort { get; private set; }
+        public string LastDisconnect { get; private set; }
         private double nextSteamCheck;
         private bool suspended;
 
@@ -84,6 +86,17 @@ namespace SummerSync.Unity.Net
         /// </summary>
         public void OnAttach()
         {
+            if (ModRuntime.Generation == 1 && ModRuntime.SettingsFolder != null)
+            {
+                try
+                {
+                    if (File.Exists(NamePath)) CustomName = Protocol.DisplayName(File.ReadAllText(NamePath));
+                }
+                catch (Exception e)
+                {
+                    log.Warning(LogCategory.Net, "Could not read display name: " + e.Message);
+                }
+            }
             Shutdown("a new mod instance attached");
             suspended = false;
             nextSteamCheck = 0;
@@ -207,6 +220,7 @@ namespace SummerSync.Unity.Net
                 var transport = new UdpTransport(lan ? IPAddress.Any : IPAddress.Loopback, port);
                 manager.LocalMods = ModNotices.Declared();
                 manager.StartHost(transport, UdpTransportName, PlayerName());
+                HostingPort = transport.LocalPort;
                 OnStarted("Hosting on UDP port " + transport.LocalPort + (lan ? " (LAN)." : " (this machine only)."));
             }
             catch (SocketException exception)
@@ -697,6 +711,7 @@ namespace SummerSync.Unity.Net
 
         private void OnStarted(string message)
         {
+            LastDisconnect = null;
             // Unity stops the game loop when its window loses focus unless told otherwise. A paused player
             // stops answering and drops out, and a paused host freezes the world for everybody.
             if (!keepsRunningInBackground)
@@ -711,6 +726,8 @@ namespace SummerSync.Unity.Net
 
         private void OnStopped(NetworkMode mode, DisconnectReason reason, string text)
         {
+            HostingPort = 0;
+            LastDisconnect = Describe(reason);
             lake = null;
             steamTransport = null;
             if (lobby != null)
@@ -799,8 +816,34 @@ namespace SummerSync.Unity.Net
             return false;
         }
 
+        private static string NamePath => Path.Combine(ModRuntime.SettingsFolder, "display-name.txt");
+        public string CustomName { get; private set; } = "";
+
+        public string SaveName(string name)
+        {
+            CustomName = name;
+            bool stored = false;
+            try
+            {
+                if (ModRuntime.SettingsFolder != null)
+                {
+                    File.WriteAllText(NamePath, name);
+                    stored = true;
+                }
+            }
+            catch (Exception e)
+            {
+                log.Warning(LogCategory.Net, "Could not store display name: " + e.Message);
+            }
+
+            bool pending = manager.IsActive && !manager.Session.RequestName(name);
+            return (stored ? "Name saved: " : "Name for this run: ") + name +
+                (pending ? ". Rejoin to show it to this host." : "");
+        }
+
         private string PlayerName()
         {
+            if (CustomName.Length != 0) return CustomName;
             if (lobby != null)
             {
                 try

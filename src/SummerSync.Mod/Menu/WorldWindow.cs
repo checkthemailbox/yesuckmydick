@@ -32,7 +32,7 @@ namespace SummerSync.Unity.Menu
     /// the player, the save's permanent death, Steam, then "GAME"). Loading a world is sending that machine there, once the
     /// menu's own check has shown the button for the folder chosen.
     /// </summary>
-    internal sealed class WorldWindow
+    internal sealed partial class WorldWindow
     {
         private const string ContinuePath = "Interface/Buttons/ButtonContinue";
         private const string ContinueMachine = "SetSize";
@@ -105,6 +105,7 @@ namespace SummerSync.Unity.Menu
             Closed,
             Load,
             Host,
+            Servers,
         }
 
         private enum Panel
@@ -151,6 +152,8 @@ namespace SummerSync.Unity.Menu
             }
 
             mode = Mode.Closed;
+            CancelJoin();
+            directPort = 0;
             panel = Panel.Cards;
             focus = null;
             restoring = null;
@@ -177,6 +180,8 @@ namespace SummerSync.Unity.Menu
                 TryContinue();
             }
 
+            if (mode == Mode.Servers) UpdateJoin();
+
             if (inviteWanted)
             {
                 if (network.SteamLobbyReady)
@@ -195,6 +200,8 @@ namespace SummerSync.Unity.Menu
 
         private void Open(Mode which)
         {
+            if (mode == Mode.Servers) CancelJoin();
+            directPort = 0;
             mode = which;
             panel = Panel.Cards;
             Hush();
@@ -298,9 +305,16 @@ namespace SummerSync.Unity.Menu
                     return;
                 }
 
-                network.HostSteam();
+                if (directPort != 0) network.HostUdp(directPort, true);
+                else network.HostSteam();
                 if (manager.Mode != NetworkMode.Host)
                 {
+                    if (directPort != 0)
+                    {
+                        Say("Cannot open UDP port " + directPort + ". Try another port.",
+                            "No se pudo abrir el puerto UDP " + directPort + ".", true);
+                        return;
+                    }
                     Say(
                         "The Steam lobby could not be opened. See the console (F12 of MSCLoader) for why.",
                         "No se pudo abrir el lobby de Steam. Mirá la consola (F12 de MSCLoader) para ver por qué.",
@@ -308,7 +322,7 @@ namespace SummerSync.Unity.Menu
                     return;
                 }
 
-                inviteWanted = true;
+                inviteWanted = directPort == 0;
                 inviteUntil = now + InviteWaitSeconds;
             }
 
@@ -318,6 +332,7 @@ namespace SummerSync.Unity.Menu
                 SavedWorld previous = SaveWorlds.Current;
                 if (!creating.Begin(previous, out problem))
                 {
+                    if (directPort != 0) network.Leave();
                     Say("A new game could not be started: " + problem + ".", "No se pudo empezar una partida nueva: " + problem + ".", true);
                     return;
                 }
@@ -329,6 +344,7 @@ namespace SummerSync.Unity.Menu
 
             if (!SaveWorlds.Use(world, out problem))
             {
+                if (directPort != 0) network.Leave();
                 Say("\"" + world.Title + "\" could not be used: " + problem + ".", "No se pudo usar \"" + world.Title + "\": " + problem + ".", true);
                 return;
             }
@@ -439,6 +455,12 @@ namespace SummerSync.Unity.Menu
                     MessageBar();
                 }
 
+                return;
+            }
+
+            if (mode == Mode.Servers)
+            {
+                DrawServers();
                 return;
             }
 
@@ -575,6 +597,8 @@ namespace SummerSync.Unity.Menu
         private string Subtitle()
         {
             bool hosting = network.Manager.Mode == NetworkMode.Host;
+            if (directPort != 0 && panel == Panel.Cards)
+                return Texts.Pick("Choose a save to share on UDP port ", "Elegí una partida para el puerto UDP ") + directPort + ".";
             if (panel == Panel.Copies && focus != null)
             {
                 if (!ReferenceEquals(subtitleFor, focus) || subtitleShown == null)
@@ -1137,6 +1161,8 @@ namespace SummerSync.Unity.Menu
             string title = guest ? HostWorld.GuestWorldTitle : SaveWorlds.CurrentTitle;
             string saved = guest ? HostWorld.GuestSaved() : HostWorld.HostSaved();
             string status = Message;
+            if (status == null && !guest && network.HostingPort != 0)
+                status = Texts.Pick("Direct hosting on UDP port ", "Servidor directo en puerto UDP ") + network.HostingPort;
             if (status == null)
             {
                 status = guest ? HostWorld.GuestStatus()

@@ -9,9 +9,9 @@ namespace SummerSync.Unity.Menu
 {
     /// <summary>
     /// The main menu's column with buttons of the mod's, made from the game's own. Without a lobby it
-    /// reads CONTINUE, NEW GAME, LOAD SAVE, REPORT A BUG, HOST, CHARACTER, CREDITS, QUIT; while this game hosts a lobby, ENTER
-    /// GAME (the game's own CONTINUE, in green), INVITE, LOBBY SETTINGS, CHARACTER, CLOSE LOBBY, REPORT A BUG, CREDITS, QUIT;
-    /// while it is a guest in one, ENTER GAME (once the host's world is here), CHARACTER, LEAVE LOBBY, REPORT A BUG, CREDITS,
+    /// reads CONTINUE, NEW GAME, LOAD SAVE, SERVERS, HOST, CHARACTER, CREDITS, QUIT; while this game hosts a lobby, ENTER
+    /// GAME (the game's own CONTINUE, in green), INVITE, LOBBY SETTINGS, CHARACTER, CLOSE LOBBY, CREDITS, QUIT;
+    /// while it is a guest in one, ENTER GAME (once the host's world is here), CHARACTER, LEAVE LOBBY, CREDITS,
     /// QUIT. CHARACTER opens the window to choose who the others see this player as.
     ///
     /// What is assumed about the game (docs/GAME_NOTES.md, "Los botones del menú"): the column is "Interface/Buttons", tilted,
@@ -38,7 +38,7 @@ namespace SummerSync.Unity.Menu
         public const int LobbySettings = 4;
         public const int CloseLobby = 5;
         public const int LeaveLobby = 6;
-        public const int Report = 7;
+        public const int Servers = 7;
         public const int Character = 8;
 
         private const string ButtonsPath = "Interface/Buttons";
@@ -51,18 +51,14 @@ namespace SummerSync.Unity.Menu
         // Top to bottom; the ones that show stack up from the last, with no gap.
         private const int Continue = 0;
         private const int NewGame = 1;
-        private const int ReportButton = 8;
+        private const int ServersButton = 8;
         private const int Credits = 9;
         private const int Quit = 10;
         private const int HostButton = 3;
         private const int CharacterButton = 11;
 
-        // Top to bottom. Without a lobby, REPORT A BUG goes over HOST: what is under HOST may be moved one step down by another
-        // mod (MySummerMMO puts its SERVERS there and hangs HOST, CREDITS and QUIT one step lower), and a button of the mod's
-        // under HOST would then be drawn over it. In a lobby it goes over CREDITS. CHARACTER goes under HOST, hung from what
-        // HOST hangs from (Follow), and in a lobby under LOBBY SETTINGS (a guest's, under ENTER GAME).
-        private static readonly int[] PlainOrder = { Continue, NewGame, 2, ReportButton, 3, CharacterButton, 4, 5, 6, 7, Credits, Quit };
-        private static readonly int[] LobbyOrder = { Continue, NewGame, 2, 3, 4, 5, CharacterButton, 6, 7, ReportButton, Credits, Quit };
+        private static readonly int[] PlainOrder = { Continue, NewGame, 2, ServersButton, 3, CharacterButton, 4, 5, 6, 7, Credits, Quit };
+        private static readonly int[] LobbyOrder = { Continue, NewGame, 2, 3, 4, 5, CharacterButton, 6, 7, Credits, Quit };
 
         private static readonly Color EnterGreen = new Color(0.3f, 0.86f, 0.22f, 1f);
         private static int clicked;
@@ -157,18 +153,18 @@ namespace SummerSync.Unity.Menu
             Show(column[3], !lobby);
             for (int i = 4; i <= 6; i++)
             {
-                Show(column[i], host);
+                Show(column[i], host && (i != 4 || ModRuntime.Network.Manager.TransportName == "steam"));
             }
 
             Show(column[7], guest);
-            Show(column[ReportButton], true);
+            Show(column[ServersButton], !lobby);
             Show(column[CharacterButton], true);
 
             Enter(lobby);
             Stack();
             if (fitFrames > 0 && --fitFrames == 0)
             {
-                for (int i = 2; i <= ReportButton; i++)
+                for (int i = 2; i <= ServersButton; i++)
                 {
                     Fit(column[i], templateWidth, templateSize, templateCenter);
                 }
@@ -216,8 +212,8 @@ namespace SummerSync.Unity.Menu
             }
 
             GameFont = words.font;
-            string[] names = { "LoadSave", "Host", "Invite", "LobbySettings", "CloseLobby", "LeaveLobby", "Report" };
-            string[] labels = { "LOAD SAVE", "HOST", "INVITE", "LOBBY SETTINGS", "CLOSE LOBBY", "LEAVE LOBBY", "REPORT A BUG" };
+            string[] names = { "LoadSave", "Host", "Invite", "LobbySettings", "CloseLobby", "LeaveLobby", "Servers" };
+            string[] labels = { "LOAD SAVE", "HOST", "INVITE", "LOBBY SETTINGS", "CLOSE LOBBY", "LEAVE LOBBY", "SERVERS" };
             for (int i = 0; i < names.Length; i++)
             {
                 GameObject made = Make(template, "SummerSync " + names[i], labels[i], i + 1);
@@ -240,7 +236,7 @@ namespace SummerSync.Unity.Menu
             GameObject character = Make(template, "SummerSync Character", "CHARACTER", Character);
             if (character == null)
             {
-                for (int j = 2; j <= ReportButton; j++)
+                for (int j = 2; j <= ServersButton; j++)
                 {
                     UnityEngine.Object.Destroy(column[j].gameObject);
                     column[j] = null;

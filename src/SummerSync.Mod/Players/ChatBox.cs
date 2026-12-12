@@ -62,6 +62,7 @@ namespace SummerSync.Unity.Players
         }
 
         public bool IsOpen { get; private set; }
+        public bool EditingName { get; private set; }
 
         /// <summary>What "/report [text]" in the chat does: opens the bug report's window with that text.</summary>
         public static Action<string> ReportCommand { get; set; }
@@ -83,9 +84,15 @@ namespace SummerSync.Unity.Players
             }
 
             bool connected = chat != null && manager.Session != null && manager.Session.State == SessionState.Connected;
-            if (IsOpen && (!connected || busy))
+            if (IsOpen && ((!connected && !EditingName) || busy))
             {
                 Close();
+            }
+            else if (!IsOpen && !busy && ChatInput.Ready && Input.GetKeyDown(KeyCode.Quote) && !GameTypes())
+            {
+                Open();
+                EditingName = true;
+                typed = ModRuntime.Network.CustomName;
             }
             else if (!IsOpen && connected && !busy && ChatInput.Ready && KeyDown() && !GameTypes())
             {
@@ -156,6 +163,12 @@ namespace SummerSync.Unity.Players
                 return;
             }
 
+            if (EditingName)
+            {
+                DrawNameEditor();
+                return;
+            }
+
             // The kit's (drawn with it begun): each line in the subtitles' letters (small), shadowed, on a strip of the top left's
             // black, fading out when the chat is closed; the line to write in is the kit's field after "Say:".
             float now = Time.realtimeSinceStartup;
@@ -212,6 +225,44 @@ namespace SummerSync.Unity.Players
             GUI.FocusControl(ControlName);
         }
 
+        private void DrawNameEditor()
+        {
+            Event key = Event.current;
+            if (key.type == EventType.KeyDown)
+            {
+                if (key.keyCode == KeyCode.Escape)
+                {
+                    key.Use();
+                    Close();
+                    return;
+                }
+                if (Time.frameCount <= openedFrame + 1 && (key.keyCode == KeyCode.Quote || key.character == '\''))
+                    key.Use();
+            }
+            float width = Mathf.Min(Screen.width - Ui.Ui.U(30), Ui.Ui.U(700));
+            float height = Ui.Ui.U(260);
+            Rect body = Ui.Ui.Window(new Rect((Screen.width - width) / 2, (Screen.height - height) / 2, width, height),
+                Ui.Ui.Of("Multiplayer name"));
+            float row = Ui.Ui.U(46);
+            GUI.SetNextControlName("LakeSyncName");
+            typed = Ui.Ui.Field(new Rect(body.x, body.y, body.width, row), typed, 24);
+            GUI.FocusControl("LakeSyncName");
+            string name = Protocol.DisplayName(typed);
+            bool valid = name.Length != 0;
+            Ui.Ui.Cell(new Rect(body.x, body.y + row, body.width, body.height - 2 * row),
+                Ui.Ui.Of("Up to 24 letters, digits, spaces or . _ - '"), valid ? UiColors.Muted : UiColors.Warning);
+            float half = (body.width - Ui.Ui.U(10)) / 2;
+            bool enter = key.type == EventType.KeyDown && (key.keyCode == KeyCode.Return || key.keyCode == KeyCode.KeypadEnter);
+            if (enter) key.Use();
+            if (Ui.Ui.Button(new Rect(body.x, body.yMax - row, half, row), "Save [Enter]", valid, UiButton.Main) || (valid && enter))
+            {
+                Notice(ModRuntime.Network.SaveName(name), NoticeColor);
+                Close();
+            }
+            else if (Ui.Ui.Button(new Rect(body.xMax - half, body.yMax - row, half, row), "Cancel [Esc]"))
+                Close();
+        }
+
         public void Close()
         {
             if (!IsOpen)
@@ -220,6 +271,7 @@ namespace SummerSync.Unity.Players
             }
 
             IsOpen = false;
+            EditingName = false;
             typed = string.Empty;
             closedFrame = Time.frameCount;
 

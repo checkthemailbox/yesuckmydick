@@ -112,6 +112,7 @@ namespace SummerSync.Core.Players
             session.MessageReceived += OnMessage;
             session.BeforeFlush += OnBeforeFlush;
             session.PlayerJoined += OnPlayerJoined;
+            session.PlayerRenamed += OnPlayerJoined;
             session.PlayerLeft += OnPlayerLeft;
         }
 
@@ -201,6 +202,7 @@ namespace SummerSync.Core.Players
             session.MessageReceived -= OnMessage;
             session.BeforeFlush -= OnBeforeFlush;
             session.PlayerJoined -= OnPlayerJoined;
+            session.PlayerRenamed -= OnPlayerJoined;
             session.PlayerLeft -= OnPlayerLeft;
             for (int i = 0; i < remotes.Count; i++)
             {

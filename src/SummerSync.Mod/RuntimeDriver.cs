@@ -1352,11 +1352,11 @@ namespace SummerSync.Unity
                     {
                         worldWindow.LeaveLobby();
                     }
-                    else if (clicked == MenuColumn.Report)
+                    else if (clicked == MenuColumn.Servers)
                     {
-                        if (!reportFailed && !worldWindow.IsOpen && !(!pickerFailed && picker.IsOpen))
+                        if (!manager.IsActive && !worldWindow.IsOpen && !(!pickerFailed && picker.IsOpen))
                         {
-                            report.Open(null, null);
+                            worldWindow.OpenServers();
                         }
                     }
                     else if (clicked == MenuColumn.Character)
@@ -1407,7 +1407,8 @@ namespace SummerSync.Unity
 
             if (inMenu)
             {
-                MenuClicks.Hold((!worldsFailed && worldWindow.IsOpen) || (!pickerFailed && picker.IsOpen) || (!reportFailed && report.IsOpen), ModRuntime.Log);
+                MenuClicks.Hold((!worldsFailed && worldWindow.IsOpen) || (!pickerFailed && picker.IsOpen) || (!reportFailed && report.IsOpen)
+                    || (!chatFailed && chat.EditingName), ModRuntime.Log);
             }
         }
 

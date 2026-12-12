@@ -1,29 +1,64 @@
-# LakeSync 0.2: MSCLoader world sync
+# LakeSync 0.4: multiplayer names
 
-Use this build instead of LakeSync 0.1. It is a modified version of Julian's
+This is a modified version of Julian's
 [SummerSync 0.2.43](https://github.com/ExLizer/SummerSync/tree/e4d2e7c30035a940574f432e9f0e0183f0081a88),
 licensed under GPL-3.0. It keeps the SummerSync mod ID, DLL name and settings.
 Do not install both clients, another multiplayer mod or an unmodified copy of
 SummerSync alongside it. The old BepInEx DLL and TCP server are incompatible.
 
-## Play on a private network
+## Change your multiplayer name
+
+Press **'** (apostrophe) in the main menu or while playing. Enter a name and
+press **Enter** to save or **Esc** to cancel. Use up to 24 letters, digits,
+spaces or `. _ - '`, within 64 UTF-8 bytes. The mod stores `display-name.txt`
+in its settings directory. This does not change your Steam profile or licence.
+
+With a 0.4 host, names update in the lobby, new chat messages and 0.4
+overhead labels. LakeSync 0.2 and 0.3 clients receive the roster update but
+may keep the previous overhead label until a rejoin. On a 0.2 or 0.3 host,
+choose your name before joining or reconnect after saving. The 0.1 prototype
+uses a different protocol. Game builds still have to match.
+
+## Direct play
 
 1. Back up your saves. Start with a disposable world. Use the same licensed
    game build and [MSCLoader 1.4.2](https://github.com/piotrulos/MSCModLoader/releases/tag/v1.4.2)
    on every PC. With the game closed, put `SummerSync.dll` in MSCLoader's
-   configured `Mods` directory. Start the game from Steam.
-2. Run `python3 relay.py --bind 10.0.0.5` on the server, replacing the example
+   configured `Mods` directory. On Proton, set the Steam launch options to
+   `WINEDLLOVERRIDES="winhttp=n,b" %command%` so the loader can start.
+   Start the game from Steam.
+2. Host: select **Servers** in the main menu, choose a UDP port (default
+   `27842`), then **Host on this port**. Pick a save and confirm. The IP
+   field is for joining only. The original **Host** button uses Steam.
+3. Give your friends the IPv4 address they can reach you on and the UDP port.
+   Restrict incoming UDP to trusted friends. Direct hosting listens on all
+   IPv4 interfaces and has no password or encryption. Prefer a LAN or private
+   VPN. Do not publish the address or use an unrestricted public port.
+4. Guests: open **Servers**, paste `IP:port` (for example `192.168.1.20:27842`)
+   or fill in both fields, then select **Join**. Wait for the host's save to
+   arrive before selecting **Enter Game**. **Esc** cancels a pending connection.
+5. **Save** bookmarks an address. Successful connections also move to the
+   top. The five most recent entries are kept in `servers.txt` in the mod's
+   settings directory. **Forget** removes an entry. No public directory or
+   automatic discovery is involved.
+
+Direct play needs no Python process. The host runs the game simulation.
+Only the host saves. Closing the host game ends the session.
+
+## Optional relay (instead of direct play)
+
+1. Run `python3 relay.py --bind 10.0.0.5` on the server, replacing the example
    address with its private IPv4 address. Without `--bind` it listens on
    127.0.0.1 only. Allow UDP 27842 only from your friends' addresses.
-3. At the main menu, the host opens the MSCLoader console with F12 and runs
+2. At the main menu, the host opens the MSCLoader console with F12 and runs
    `ss lake host 10.0.0.5`. Wait for `LakeSync relay connected.` Run
    `ss worlds` to list saves, then `ss worlds host 1` for save number 1,
    substituting your test save's number. Use the same relay address on all
    PCs, including the host. No Steam invitation is needed for relay play.
-4. At the main menu each guest runs `ss lake join 10.0.0.5`. Wait for the
+3. At the main menu each guest runs `ss lake join 10.0.0.5`. Wait for the
    saved world to arrive before selecting ENTER GAME. `ss status` shows the
    connection. F8 shows connection info. `ss leave` disconnects.
-5. Only the host saves. Saving or leaving ends the session. Stop the relay
+4. Only the host saves. Saving or leaving ends the session. Stop the relay
    with Ctrl+C. After a host crash the relay frees the slot after about 90 s.
 
 One relay serves one world with 2-4 players. It forwards packets, not Unity
@@ -53,7 +88,9 @@ The in-game checklist has not been run. Not all NPC behavior is covered.
 
 ## Source and changes
 
-Changes on 2026-12-12: added the Python relay, LakeTransport, `ss lake`,
+Changes on 2026-12-12: added the multiplayer name editor and roster updates,
+the direct UDP server browser, saved addresses,
+connection validation, socket tests, the Python relay, LakeTransport, `ss lake`,
 relay connection reporting and a three-peer integration test. Changed the
 build marker and lobby status. Disabled upstream update checks and report
 uploads for this fork. SummerSync provides the game bindings, world replication,
@@ -65,7 +102,7 @@ From the source root set `MSC_GAME_PATH` to the game directory, then run:
 
 ```sh
 dotnet build src/SummerSync.Mod -c Release -p:SummerSyncEdition=Public \
-  -p:InformationalVersion=0.2.43+lake0200 -p:IncludeSourceRevisionInInformationalVersion=false
+  -p:InformationalVersion=0.2.43+lake0400 -p:IncludeSourceRevisionInInformationalVersion=false
 dotnet test tests/SummerSync.Core.Tests
 dotnet run --project tools/SummerSync.AsmInspect -- verify-refs \
   --against "$MSC_GAME_PATH/mysummercar_Data/Managed" \

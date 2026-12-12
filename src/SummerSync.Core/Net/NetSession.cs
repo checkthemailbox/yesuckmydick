@@ -147,6 +147,8 @@ namespace SummerSync.Core.Net
         private double frozenUntil = double.NegativeInfinity;
         private double nextFlush = double.NegativeInfinity;
         private string localName = string.Empty;
+        private string requestedBuild;
+        public event Action<PlayerInfo> PlayerRenamed;
 
         // Client only.
         private ulong hostPeer;
@@ -263,6 +265,7 @@ namespace SummerSync.Core.Net
             RequireIdle();
             Role = SessionRole.Client;
             State = SessionState.Connecting;
+            requestedBuild = config.ModVersion;
             localName = Protocol.LimitText(playerName, Protocol.MaxNameBytes);
             hostPeer = host;
             var saltBytes = new byte[8];
@@ -571,7 +574,8 @@ namespace SummerSync.Core.Net
             {
                 Reject(peer, clientSalt, name, DisconnectReason.ProtocolMismatch, "Host speaks protocol " + Protocol.Version + ", you speak " + protocol + ".", modVersion);
             }
-            else if (modVersion != config.ModVersion)
+            else if (modVersion != config.ModVersion &&
+                !(config.ModVersion == Protocol.NamesBuild && Array.IndexOf(Protocol.EarlierBuilds, modVersion) >= 0))
             {
                 Reject(peer, clientSalt, name, DisconnectReason.ModVersionMismatch, "Host runs SummerSync " + config.ModVersion + ", you run " + modVersion + ". Every player needs the same build of the mod.", modVersion);
             }
@@ -694,6 +698,18 @@ namespace SummerSync.Core.Net
             string text = reader.ReadString(Protocol.MaxReasonBytes);
             if (State == SessionState.Connecting && echoedSalt == salt)
             {
+                // These two builds have the same game messages but require their exact tag on join.
+                if (reason == (byte)DisconnectReason.ModVersionMismatch && requestedBuild == Protocol.NamesBuild)
+                {
+                    foreach (string version in Protocol.EarlierBuilds)
+                    {
+                        if (!text.StartsWith("Host runs SummerSync " + version + ",", StringComparison.Ordinal)) continue;
+                        requestedBuild = version;
+                        salt++;
+                        lastRequest = double.NegativeInfinity;
+                        return;
+                    }
+                }
                 EndClient((DisconnectReason)reason, text);
             }
         }
@@ -749,6 +765,14 @@ namespace SummerSync.Core.Net
             var body = new PacketReader(data, 1, data.Length - 1);
             switch (data[0])
             {
+                case Protocol.MessageRename:
+                    if (Role == SessionRole.Host && incoming.Reliable)
+                    {
+                        string name = Protocol.DisplayName(body.ReadString(Protocol.MaxNameBytes));
+                        if (name.Length > 0) remote.PendingName = name;
+                    }
+                    break;
+
                 case Protocol.MessagePlayerList:
                     if (Role == SessionRole.Client)
                     {
@@ -796,6 +820,36 @@ namespace SummerSync.Core.Net
             }
         }
 
+        public bool RequestName(string value)
+        {
+            string name = Protocol.DisplayName(value);
+            if (name.Length == 0 || State != SessionState.Connected) return false;
+            if (Role == SessionRole.Host)
+            {
+                localName = name;
+                Rename(LocalPlayerId, name);
+                return true;
+            }
+            if (requestedBuild != config.ModVersion) return false;
+            message.Reset();
+            message.WriteByte(Protocol.MessageRename);
+            message.WriteString(name);
+            remoteList[0].Connection.QueueReliable(message.Buffer, 0, message.Length);
+            return true;
+        }
+
+        private void Rename(byte id, string name)
+        {
+            for (int i = 0; i < players.Count; i++)
+            {
+                if (players[i].Id != id) continue;
+                players[i] = new PlayerInfo(id, name, id == LocalPlayerId);
+                Raise(PlayerRenamed, players[i]);
+                BroadcastPlayerList();
+                return;
+            }
+        }
+
         private void ApplyPlayerList(PacketReader body)
         {
             int count = body.ReadByte();
@@ -814,9 +868,15 @@ namespace SummerSync.Core.Net
 
             foreach (PlayerInfo player in incoming)
             {
-                if (!player.IsLocal && NameOf(previous, player.Id) == null)
+                string old = NameOf(previous, player.Id);
+                if (!player.IsLocal && old == null)
                 {
                     Raise(PlayerJoined, player);
+                }
+                else if (old != null && old != player.Name)
+                {
+                    if (player.IsLocal) localName = player.Name;
+                    Raise(PlayerRenamed, player);
                 }
             }
 
@@ -911,6 +971,15 @@ namespace SummerSync.Core.Net
                 {
                     RemoveRemote(remote, DisconnectReason.ReliableOverflow, true);
                 }
+                else if (remote.PendingName != null && now >= remote.NextRename)
+                {
+                    string name = remote.PendingName;
+                    remote.PendingName = null;
+                    if (remote.Name == name) continue;
+                    remote.NextRename = now + 1;
+                    remote.Name = name;
+                    Rename(remote.PlayerId, name);
+                }
             }
         }
 
@@ -934,7 +1003,7 @@ namespace SummerSync.Core.Net
                     control.WriteByte(Protocol.ConnectRequest);
                     control.WriteUInt16(Protocol.Version);
                     control.WriteUInt64(salt);
-                    control.WriteString(config.ModVersion);
+                    control.WriteString(requestedBuild);
                     control.WriteString(config.GameVersion);
                     control.WriteString(localName);
                     transport.Send(hostPeer, control.Buffer, control.Length);
@@ -1096,6 +1165,8 @@ namespace SummerSync.Core.Net
             public byte PlayerId { get; }
 
             public string Name { get; set; }
+            public double NextRename { get; set; }
+            public string PendingName { get; set; }
 
             public ulong Salt { get; }
 

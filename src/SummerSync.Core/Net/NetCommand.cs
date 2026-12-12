@@ -167,7 +167,7 @@ namespace SummerSync.Core.Net
             return command;
         }
 
-        private static bool TryParsePort(string text, out int port)
+        public static bool TryParsePort(string text, out int port)
         {
             return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port >= 1 && port <= 65535;
         }
