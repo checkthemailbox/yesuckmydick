@@ -15,14 +15,15 @@ namespace SummerSync.Unity.Players
 {
     /// <summary>
     /// The text chat on screen, at the left above the middle of the bottom: the last lines, which fade after a while, and,
-    /// with the chat key (Y unless changed in the mod's keys), a line to type in. Enter sends it, Escape closes it. While it
+    /// with the chat key (T unless changed in the mod's keys), a line to type in. Enter sends it, Escape closes it. While it
     /// is open the game does not see the keyboard (<see cref="ChatInput"/>). In the main menu as in the world, whenever
     /// there is a session. Players coming and going show as lines too.
     /// </summary>
     internal sealed class ChatBox
     {
-        /// <summary>The chat key until a player changes it in the mod's keys: the game does not use Y (docs/GAME_NOTES.md).</summary>
-        public const KeyCode DefaultKey = KeyCode.Y;
+        /// <summary>The chat key until a player changes it in the mod's keys. T is also the game's clock key, so while it can
+        /// open the chat <see cref="ChatInput"/> keeps that one press away from the game.</summary>
+        public const KeyCode DefaultKey = KeyCode.T;
 
         private const string ControlName = "SummerSyncChat";
 
@@ -45,6 +46,8 @@ namespace SummerSync.Unity.Players
 
         // Static: what was said stays on screen when MSCLoader makes the mod again on the way to the main menu.
         private static readonly List<Entry> history = new List<Entry>();
+        private static bool hintShown;
+        private static float offlineHintAt = -30f;
 
         private readonly Logger log;
         private readonly NetworkManager manager;
@@ -84,6 +87,21 @@ namespace SummerSync.Unity.Players
             }
 
             bool connected = chat != null && manager.Session != null && manager.Session.State == SessionState.Connected;
+            bool canUseChatKey = !IsOpen && !busy && ChatInput.Ready && !GameTypes();
+            KeyCode key = Key();
+            KeyCode modifier = Modifier();
+            bool modifierHeld = modifier == KeyCode.None || Input.GetKey(modifier);
+
+            // T is the game's clock key. While pressing it would open the chat, cInput and PlayMaker are told not to
+            // deliver that press to the game; once the box is open, Holding keeps every typed letter away from it.
+            ChatInput.OpeningKey = canUseChatKey && connected && modifierHeld && key == KeyCode.T ? key : KeyCode.None;
+
+            if (connected && !hintShown)
+            {
+                hintShown = true;
+                Add(Texts.Pick("Press " + KeyLabel() + " to chat. Enter sends, Esc closes.", "Pulsá " + KeyLabel() + " para chatear. Enter envía, Esc cierra."), NoticeColor);
+            }
+
             if (IsOpen && ((!connected && !EditingName) || busy))
             {
                 Close();
@@ -94,9 +112,17 @@ namespace SummerSync.Unity.Players
                 EditingName = true;
                 typed = ModRuntime.Network.CustomName;
             }
-            else if (!IsOpen && connected && !busy && ChatInput.Ready && KeyDown() && !GameTypes())
+            else if (canUseChatKey && KeyDown())
             {
-                Open();
+                if (connected)
+                {
+                    Open();
+                }
+                else if (Time.realtimeSinceStartup - offlineHintAt >= 10f)
+                {
+                    offlineHintAt = Time.realtimeSinceStartup;
+                    Add(Texts.Pick("Host or join a session before chatting.", "Entrá a una sesión o abrí una antes de chatear."), NoticeColor);
+                }
             }
 
             // Held through the frame it closes in, whose Escape or Enter the game would otherwise see.
@@ -396,6 +422,18 @@ namespace SummerSync.Unity.Players
         {
             SettingsKeybind key = ModRuntime.ChatKey;
             return key != null ? key.GetKeyValue : DefaultKey;
+        }
+
+        private static KeyCode Modifier()
+        {
+            SettingsKeybind key = ModRuntime.ChatKey;
+            return key != null ? key.GetModifierValue : KeyCode.None;
+        }
+
+        private static string KeyLabel()
+        {
+            SettingsKeybind key = ModRuntime.ChatKey;
+            return key != null ? key.GetKeybindValue : DefaultKey.ToString();
         }
 
         // Somewhere else that takes typing: MSCLoader's console or settings, the game's computer, or a menu of the game.

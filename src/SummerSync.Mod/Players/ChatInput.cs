@@ -21,14 +21,25 @@ namespace SummerSync.Unity.Players
             "_getKeyArray", "_getKeyDownArray", "_getKeyUpArray", "_getAxis", "_getAxisRaw", "_getAxisArray", "_getAxisArrayRaw",
         };
 
+        // cInput stores the controls of the game as action rows, not as one row per key. These two tell which rows use
+        // the chat key, so that its opening press can be kept back without hiding the rest of the keyboard.
+        private static readonly string[] CInputBindings = { "_inputPrimary", "_inputSecondary" };
+
         private static bool tried;
         private static Array[] state;
+        private static KeyCode[][] bindings;
 
         /// <summary>Whether the game's keyboard can be held; without it the chat can be read but not typed in.</summary>
         public static bool Ready { get; private set; }
 
         /// <summary>While true, the game sees no key of the keyboard.</summary>
         public static bool Holding { get; set; }
+
+        /// <summary>
+        /// The key whose next press opens the chat, or None. Only that press is kept from the game: unlike
+        /// <see cref="Holding"/>, every other key still works. Used because T also shows the game's clock.
+        /// </summary>
+        public static KeyCode OpeningKey { get; set; }
 
         /// <summary>The same for a window of the mod's that is typed in (the bug report), apart from the chat's own.</summary>
         public static bool WindowHolding { get; set; }
@@ -72,7 +83,19 @@ namespace SummerSync.Unity.Players
                     }
                 }
 
+                var keyBindings = new KeyCode[CInputBindings.Length][];
+                for (int i = 0; i < CInputBindings.Length; i++)
+                {
+                    FieldInfo field = typeof(cInput).GetField(CInputBindings[i], Static);
+                    keyBindings[i] = field == null ? null : field.GetValue(null) as KeyCode[];
+                    if (keyBindings[i] == null)
+                    {
+                        throw new InvalidOperationException("cInput has no " + CInputBindings[i]);
+                    }
+                }
+
                 state = arrays;
+                bindings = keyBindings;
                 HarmonyInstance harmony = HarmonyInstance.Create("summersync.chat");
                 harmony.Patch(check, null, Hook("AfterCheckInputs"));
                 harmony.Patch(keyDown, Hook("BeforeKeyDown"), null);
@@ -99,24 +122,61 @@ namespace SummerSync.Unity.Players
             return key != KeyCode.None && key < KeyCode.Mouse0;
         }
 
-        // cInput's _CheckInputs: what it just read of every key and axis, forgotten.
+        private static bool Blocked(KeyCode key)
+        {
+            return IsKeyboard(key) && (Held || key == OpeningKey);
+        }
+
+        // cInput's _CheckInputs: everything while typing, or only the action rows that use the chat-opening key.
         private static void AfterCheckInputs()
         {
-            if (!Held)
+            if (Held)
+            {
+                for (int i = 0; i < state.Length; i++)
+                {
+                    Array.Clear(state[i], 0, state[i].Length);
+                }
+
+                return;
+            }
+
+            KeyCode opening = OpeningKey;
+            if (!IsKeyboard(opening))
             {
                 return;
             }
 
-            for (int i = 0; i < state.Length; i++)
+            int rows = state[0].Length;
+            for (int row = 0; row < rows; row++)
             {
-                Array.Clear(state[i], 0, state[i].Length);
+                bool usesOpeningKey = false;
+                for (int binding = 0; binding < bindings.Length; binding++)
+                {
+                    usesOpeningKey |= row < bindings[binding].Length && bindings[binding][row] == opening;
+                }
+
+                if (!usesOpeningKey)
+                {
+                    continue;
+                }
+
+                // The first three arrays are the key states of this same action row. The axis arrays have a different
+                // meaning (and the last two are indexed by axis, not by key action), so they are only cleared wholesale
+                // while typing above.
+                for (int values = 0; values < 3; values++)
+                {
+                    if (row < state[values].Length)
+                    {
+                        Array.Clear(state[values], row, 1);
+                    }
+                }
             }
         }
 
         // PlayMaker's GetKeyDown.OnUpdate: no event and a false result for a key of the keyboard.
         private static bool BeforeKeyDown(HutongGames.PlayMaker.Actions.GetKeyDown __instance)
         {
-            if (!Held || !IsKeyboard(__instance.key))
+            if (!Blocked(__instance.key))
             {
                 return true;
             }
@@ -132,16 +192,21 @@ namespace SummerSync.Unity.Players
         // PlayMaker's GetKey.OnEnter and OnUpdate: a key of the keyboard is up.
         private static void AfterKey(HutongGames.PlayMaker.Actions.GetKey __instance)
         {
-            if (Held && IsKeyboard(__instance.key) && __instance.storeResult != null)
+            if (Blocked(__instance.key) && __instance.storeResult != null)
             {
                 __instance.storeResult.Value = false;
             }
         }
 
-        // PlayMaker's AnyKey.OnUpdate: nothing was pressed.
+        // PlayMaker's AnyKey.OnUpdate: nothing was pressed. While the opening key itself is down, it does not count either.
         private static bool BeforeAnyKey()
         {
-            return !Held;
+            if (Held)
+            {
+                return false;
+            }
+
+            return OpeningKey == KeyCode.None || !Input.GetKey(OpeningKey);
         }
     }
 }

@@ -1,4 +1,7 @@
+using System;
+using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using MSCLoader;
 using SummerSync.Core;
 using SummerSync.Core.Diagnostics;
@@ -16,6 +19,14 @@ namespace SummerSync.Unity
     /// </summary>
     public sealed class SummerSyncMod : Mod
     {
+        // The 0.2-0.5 default was Y. A saved keybind does not follow a new default by itself, so the first run of
+        // this build moves exactly that unmodified binding to T; a player who later chooses Y deliberately keeps it.
+        private static readonly Regex ChatKeybindObject = new Regex("\\{[^{}]*\"ID\"\\s*:\\s*\"chat\"[^{}]*\\}", RegexOptions.Singleline);
+        private static readonly Regex ChatKeybindKey = new Regex("(\"Key\"\\s*:\\s*)" + (int)KeyCode.Y + "\\b", RegexOptions.Singleline);
+        private static readonly Regex ChatKeybindModifier = new Regex("\"Modifier\"\\s*:\\s*0\\b", RegexOptions.Singleline);
+        private static string chatKeyMigrationNote;
+        private static LogLevel chatKeyMigrationNoteLevel;
+
         private readonly LogSettings logSettings = new LogSettings();
         private readonly NetworkSettings networkSettings = new NetworkSettings();
         private readonly StringBuilder overlayText = new StringBuilder();
@@ -80,6 +91,7 @@ namespace SummerSync.Unity
                 null,
                 true));
             toggleOverlay = Keybind.Add("toggleOverlay", Edition.Developer ? "Toggle debug overlay" : "Toggle connection info", KeyCode.F8);
+            MigrateSavedChatKeybind();
             ModRuntime.ChatKey = Keybind.Add("chat", "Chat: write a line (Enter sends, Esc closes)", Players.ChatBox.DefaultKey);
             ModRuntime.ReportKey = Keybind.Add("report", "Report a bug (also in the Esc menu)", Reports.ReportWindow.DefaultKey);
             networkSettings.Create(Edition.Developer);
@@ -89,6 +101,54 @@ namespace SummerSync.Unity
             }
 
             ModRuntime.UseSettings(networkSettings);
+        }
+
+        // MSCLoader loads saved keybinds after this callback, so the file is the one place where the old default can
+        // still be told apart from the new one. The marker keeps a later, deliberate choice of Y from being moved again.
+        private void MigrateSavedChatKeybind()
+        {
+            const string MarkerName = "chat-key-t-migrated.txt";
+            try
+            {
+                string folder = ModLoader.GetModSettingsFolder(this);
+                Directory.CreateDirectory(folder);
+                string marker = Path.Combine(folder, MarkerName);
+                if (File.Exists(marker))
+                {
+                    return;
+                }
+
+                bool migrated = false;
+                string path = Path.Combine(folder, "keybinds.json");
+                if (File.Exists(path))
+                {
+                    string text = File.ReadAllText(path);
+                    string updated = ChatKeybindObject.Replace(text, match =>
+                    {
+                        string value = match.Value;
+                        return ChatKeybindModifier.IsMatch(value)
+                            ? ChatKeybindKey.Replace(value, "${1}" + (int)Players.ChatBox.DefaultKey, 1)
+                            : value;
+                    });
+                    if (updated != text)
+                    {
+                        File.WriteAllText(path, updated);
+                        migrated = true;
+                    }
+                }
+
+                File.WriteAllText(marker, "LakeSync 0.6 moved the original chat keybind default from Y to T.\n");
+                if (migrated)
+                {
+                    chatKeyMigrationNoteLevel = LogLevel.Info;
+                    chatKeyMigrationNote = "Chat: the saved default keybind was moved from Y to T. It can still be changed in the mod's keys.";
+                }
+            }
+            catch (Exception exception)
+            {
+                chatKeyMigrationNoteLevel = LogLevel.Warning;
+                chatKeyMigrationNote = "Chat: the saved keybind could not be moved from Y to T (" + exception.Message + "). Change it once in the mod's keys.";
+            }
         }
 
         private void ApplySettings()
@@ -160,6 +220,12 @@ namespace SummerSync.Unity
             started = true;
             ModRuntime.Attach(this);
             ApplySettings();
+            if (chatKeyMigrationNote != null)
+            {
+                Log.Log(chatKeyMigrationNoteLevel, LogCategory.General, chatKeyMigrationNote);
+                chatKeyMigrationNote = null;
+            }
+
             Ui.UiFonts.PrepareSystem();
             overlay.SetText(BuildOverlayText());
         }

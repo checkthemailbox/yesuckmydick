@@ -1,10 +1,29 @@
-# LakeSync 0.5: domain joining
+# LakeSync 0.6: multiplayer chat
 
 This is a modified version of Julian's
 [SummerSync 0.2.43](https://github.com/ExLizer/SummerSync/tree/e4d2e7c30035a940574f432e9f0e0183f0081a88),
 licensed under GPL-3.0. It keeps the SummerSync mod ID, DLL name and settings.
 Do not install both clients, another multiplayer mod or an unmodified copy of
 SummerSync alongside it. The old BepInEx DLL and TCP server are incompatible.
+
+## Multiplayer chat
+
+Press **T** after hosting or joining a session. Type a line, press **Enter** to
+send it and **Esc** to close the box. Messages are plain text, up to 200
+characters, with a small rate limit. Players joining and leaving also appear in
+the chat history. `/report` still opens the bug-report window instead of sending.
+
+While the box is open the game does not receive keyboard input. **T** normally
+shows the game's clock, so during a connected multiplayer session LakeSync keeps
+that opening press away from the game. Outside a session the clock still works.
+The key can be changed in MSCLoader's keybind settings; rebinding chat away from
+T restores T for the clock. LakeSync 0.2-0.5 used **Y** by default. On the first
+0.6 launch, a saved binding still at the old **Y** default is migrated to **T**.
+Other customized bindings are left alone; if Y is chosen again later, it is not
+migrated a second time.
+
+The chat wire format is unchanged, so chat works across compatible LakeSync
+0.2-0.6 builds. Older builds may still use their original chat key.
 
 ## Change your multiplayer name
 
@@ -13,7 +32,7 @@ press **Enter** to save or **Esc** to cancel. Use up to 24 letters, digits,
 spaces or `. _ - '`, within 64 UTF-8 bytes. The mod stores `display-name.txt`
 in its settings directory. This does not change your Steam profile or licence.
 
-With a 0.4 or 0.5 host, names update in the lobby, new chat messages and 0.4+
+With a 0.4 or later host, names update in the lobby, new chat messages and 0.4+
 overhead labels. LakeSync 0.2 and 0.3 clients receive the roster update but
 may keep the previous overhead label until a rejoin. On a 0.2 or 0.3 host,
 choose your name before joining or reconnect after saving. The 0.1 prototype
@@ -45,7 +64,7 @@ uses a different protocol. Game builds still have to match.
    up again on every join. **Forget** removes an entry. No public directory
    or automatic discovery is involved.
 
-Only the joining guest needs 0.5 for domain lookup; it resolves the first
+Only the joining guest needs 0.5 or later for domain lookup; it resolves the first
 IPv4 address returned by DNS and then uses the same UDP protocol as before.
 IPv6-only hosts are not supported. From the console, use
 `ss udpjoin play.example.com 27842` or `ss udpjoin play.example.com:27842`.
@@ -97,7 +116,9 @@ The in-game checklist has not been run. Not all NPC behavior is covered.
 
 ## Source and changes
 
-Changes on 2026-12-12: added domain-name resolution for direct joining,
+Changes on 2026-12-12: made T the default multiplayer-chat key with saved-keybind
+migration and clock-key input suppression, added chat status hints, added
+domain-name resolution for direct joining,
 asynchronous DNS lookups, domain bookmarks and console parsing, the
 multiplayer name editor and roster updates, the direct UDP server browser,
 saved addresses, connection validation, socket tests, the Python relay,
@@ -113,7 +134,7 @@ From the source root set `MSC_GAME_PATH` to the game directory, then run:
 
 ```sh
 dotnet build src/SummerSync.Mod -c Release -p:SummerSyncEdition=Public \
-  -p:InformationalVersion=0.2.43+lake0500 -p:IncludeSourceRevisionInInformationalVersion=false
+  -p:InformationalVersion=0.2.43+lake0600 -p:IncludeSourceRevisionInInformationalVersion=false
 dotnet test tests/SummerSync.Core.Tests
 dotnet run --project tools/SummerSync.AsmInspect -- verify-refs \
   --against "$MSC_GAME_PATH/mysummercar_Data/Managed" \

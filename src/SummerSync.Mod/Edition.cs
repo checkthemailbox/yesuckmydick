@@ -34,7 +34,7 @@ namespace SummerSync.Unity
         /// <summary>"dev" in the developers' build, nothing in the public one: for the overlay and the log.</summary>
         public static string Mark
         {
-            get { return " (LakeSync 0.5)"; }
+            get { return " (LakeSync 0.6)"; }
         }
 
         private static bool IsDeveloper()
