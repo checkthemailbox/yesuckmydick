@@ -148,6 +148,7 @@ namespace SummerSync.Core.Net
         private double nextFlush = double.NegativeInfinity;
         private string localName = string.Empty;
         private string requestedBuild;
+        private readonly HashSet<string> triedBuilds = new HashSet<string>(StringComparer.Ordinal);
         public event Action<PlayerInfo> PlayerRenamed;
 
         // Client only.
@@ -266,6 +267,8 @@ namespace SummerSync.Core.Net
             Role = SessionRole.Client;
             State = SessionState.Connecting;
             requestedBuild = config.ModVersion;
+            triedBuilds.Clear();
+            triedBuilds.Add(requestedBuild ?? string.Empty);
             localName = Protocol.LimitText(playerName, Protocol.MaxNameBytes);
             hostPeer = host;
             var saltBytes = new byte[8];
@@ -574,8 +577,7 @@ namespace SummerSync.Core.Net
             {
                 Reject(peer, clientSalt, name, DisconnectReason.ProtocolMismatch, "Host speaks protocol " + Protocol.Version + ", you speak " + protocol + ".", modVersion);
             }
-            else if (modVersion != config.ModVersion &&
-                !(config.ModVersion == Protocol.NamesBuild && Array.IndexOf(Protocol.EarlierBuilds, modVersion) >= 0))
+            else if (!Protocol.IsCompatibleModVersion(config.ModVersion, modVersion))
             {
                 Reject(peer, clientSalt, name, DisconnectReason.ModVersionMismatch, "Host runs SummerSync " + config.ModVersion + ", you run " + modVersion + ". Every player needs the same build of the mod.", modVersion);
             }
@@ -595,6 +597,11 @@ namespace SummerSync.Core.Net
                 var player = new PlayerInfo(remote.PlayerId, name, false);
                 players.Add(player);
                 SendAccept(remote);
+                if (!string.Equals(modVersion, config.ModVersion, StringComparison.Ordinal))
+                {
+                    log.Info(LogCategory.Net, "Player " + remote.PlayerId + " '" + name + "' joined with compatible build '" + modVersion + "' (host runs '" + config.ModVersion + "').");
+                }
+
                 log.Info(LogCategory.Net, "Player " + remote.PlayerId + " '" + name + "' joined (peer " + peer + ").");
                 Raise(PlayerJoined, player);
                 BroadcastPlayerList();
@@ -698,17 +705,19 @@ namespace SummerSync.Core.Net
             string text = reader.ReadString(Protocol.MaxReasonBytes);
             if (State == SessionState.Connecting && echoedSalt == salt)
             {
-                // These two builds have the same game messages but require their exact tag on join.
-                if (reason == (byte)DisconnectReason.ModVersionMismatch && requestedBuild == Protocol.NamesBuild)
+                // Older hosts on the same protocol/release line require their exact tag on join: retry once with theirs.
+                string hostVersion;
+                if (reason == (byte)DisconnectReason.ModVersionMismatch
+                    && Protocol.TryParseHostModVersion(text, out hostVersion)
+                    && !triedBuilds.Contains(hostVersion)
+                    && Protocol.IsCompatibleModVersion(config.ModVersion, hostVersion))
                 {
-                    foreach (string version in Protocol.EarlierBuilds)
-                    {
-                        if (!text.StartsWith("Host runs SummerSync " + version + ",", StringComparison.Ordinal)) continue;
-                        requestedBuild = version;
-                        salt++;
-                        lastRequest = double.NegativeInfinity;
-                        return;
-                    }
+                    triedBuilds.Add(hostVersion);
+                    requestedBuild = hostVersion;
+                    salt++;
+                    lastRequest = double.NegativeInfinity;
+                    log.Info(LogCategory.Net, "Host runs compatible build '" + hostVersion + "'; retrying join with its version tag.");
+                    return;
                 }
                 EndClient((DisconnectReason)reason, text);
             }
@@ -830,7 +839,7 @@ namespace SummerSync.Core.Net
                 Rename(LocalPlayerId, name);
                 return true;
             }
-            if (requestedBuild != config.ModVersion && Array.IndexOf(Protocol.RenameBuilds, requestedBuild) < 0) return false;
+            if (!Protocol.SupportsRename(config.ModVersion, requestedBuild)) return false;
             message.Reset();
             message.WriteByte(Protocol.MessageRename);
             message.WriteString(name);

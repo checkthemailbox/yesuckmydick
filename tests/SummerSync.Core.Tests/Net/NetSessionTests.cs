@@ -1,5 +1,6 @@
 using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
+using SummerSync.Core.Net.Wire;
 
 namespace SummerSync.Core.Tests.Net;
 
@@ -590,5 +591,102 @@ public class ClockSyncTests
 
         sampler.Update(13.0, 1700);
         Assert.Equal(50, sampler.PerSecond, 6);
+    }
+
+    [Theory]
+    [InlineData("v0.2.43-f36f892a", "v0.2.43-lake0600")]
+    [InlineData("v0.2.43-f36f892a", "v0.2.43-lake0500")]
+    [InlineData("v0.2.43-f36f892a", "v0.2.43-lake0200")]
+    [InlineData("v0.2.43-f36f892a", "v0.2.43-e4d2e7c3")]
+    [InlineData("v0.2.43-lake0500", "v0.2.43-f36f892a")]
+    public void Compatible_same_line_builds_can_join_each_other(string hostVersion, string clientVersion)
+    {
+        var network = new LoopbackNetwork();
+        var host = new NetSession(network.CreateEndpoint(1), new SessionConfig { ModVersion = hostVersion, GameVersion = "5.0.0f4/1" }, new Logger());
+        var client = new NetSession(network.CreateEndpoint(2), new SessionConfig { ModVersion = clientVersion, GameVersion = "5.0.0f4/1" }, new Logger());
+        host.StartHost("Host");
+        client.Connect(1, "Friend");
+
+        double now = 0.0;
+        for (int i = 0; i < 60 && client.State != SessionState.Connected; i++)
+        {
+            now += 1.0 / 60.0;
+            host.Update(now);
+            client.Update(now);
+        }
+
+        Assert.Equal(SessionState.Connected, client.State);
+        Assert.Equal(2, host.Players.Count);
+    }
+
+    [Fact]
+    public void A_newer_client_retries_with_an_older_strict_hosts_version_tag()
+    {
+        var network = new LoopbackNetwork();
+        ITransport hostWire = network.CreateEndpoint(1);
+        ITransport clientWire = network.CreateEndpoint(2);
+        var clientConfig = new SessionConfig { ModVersion = "v0.2.43-f36f892a", GameVersion = "5.0.0f4/1" };
+        var client = new NetSession(clientWire, clientConfig, new Logger());
+        client.Connect(1, "Guest");
+
+        var seenTags = new List<string>();
+        var buffer = new byte[512];
+        var reply = new PacketWriter(256);
+        const string strictHostTag = "v0.2.43-lake0500";
+        double now = 0.0;
+        for (int step = 0; step < 60 && client.State != SessionState.Connected; step++)
+        {
+            now += 1.0 / 30.0;
+            client.Update(now);
+            while (hostWire.Receive(buffer, out int length, out ulong from))
+            {
+                var reader = new PacketReader(buffer, 0, length);
+                if (reader.ReadByte() != Protocol.ConnectRequest) continue;
+                reader.ReadUInt16();
+                ulong clientSalt = reader.ReadUInt64();
+                string modVersion = reader.ReadString(Protocol.MaxVersionBytes);
+                seenTags.Add(modVersion);
+                reply.Reset();
+                if (modVersion != strictHostTag)
+                {
+                    reply.WriteByte(Protocol.ConnectReject);
+                    reply.WriteUInt64(clientSalt);
+                    reply.WriteByte((byte)DisconnectReason.ModVersionMismatch);
+                    reply.WriteString("Host runs SummerSync " + strictHostTag + ", you run " + modVersion + ". Every player needs the same build of the mod.");
+                }
+                else
+                {
+                    reply.WriteByte(Protocol.ConnectAccept);
+                    reply.WriteUInt64(clientSalt);
+                    reply.WriteByte(1);
+                    reply.WriteByte(4);
+                    reply.WriteUInt16(30);
+                }
+
+                hostWire.Send(from, reply.Buffer, reply.Length);
+            }
+        }
+
+        Assert.Equal(SessionState.Connected, client.State);
+        Assert.Equal(new[] { "v0.2.43-f36f892a", strictHostTag }, seenTags);
+    }
+
+    [Fact]
+    public void Version_helpers_preserve_incompatibility_and_rename_capability()
+    {
+        Assert.False(Protocol.IsCompatibleModVersion("v0.2.43-f36f892a", "v0.2.42-12345678"));
+        Assert.False(Protocol.IsCompatibleModVersion("0.1.0", "0.2.0"));
+        Assert.True(Protocol.IsCompatibleModVersion("v0.2.43-f36f892a", "0.2.43+lake0500"));
+
+        Assert.True(Protocol.TryParseHostModVersion("Host runs SummerSync v0.2.43-lake0500, you run v0.2.43-f36f892a.", out string parsed));
+        Assert.Equal("v0.2.43-lake0500", parsed);
+
+        Assert.True(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-f36f892a"));
+        Assert.True(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-lake0600"));
+        Assert.True(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-lake0500"));
+        Assert.True(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-lake0400"));
+        Assert.False(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-lake0300"));
+        Assert.False(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-lake0200"));
+        Assert.False(Protocol.SupportsRename("v0.2.43-f36f892a", "v0.2.43-e4d2e7c3"));
     }
 }
