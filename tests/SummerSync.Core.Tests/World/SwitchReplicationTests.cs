@@ -440,6 +440,47 @@ public class SwitchReplicationTests
     }
 
     [Fact]
+    public void When_the_hosts_list_changes_subscribers_are_told_its_new_names()
+    {
+        const string extra = "JONNEZ ES(Clone) LS2/Starter#running";
+        const string front = "YARD/Building/LIVINGROOM/DoorFront";
+        const string bedroom = "YARD/Building/BEDROOM1/DoorBedroom1";
+        string[] expanded = new[] { extra }.Concat(HouseDoors).ToArray();
+        var net = new SessionNet();
+        var host = new House(net.Host, HouseDoors);
+        var client = new House(net.AddClient("Julian"), HouseDoors);
+        net.Run(1);
+        Assert.Equal(0, client.Heard(SwitchWire.MessageNames));
+
+        host.Load(expanded, 0, Array.IndexOf(expanded, front));
+        net.Run(1);
+
+        Assert.True(client.Replication.Shared);
+        Assert.True(client.Replication.Mismatch);
+        Assert.Equal(9, client.Replication.SharedCount);
+        Assert.Equal(1, client.Replication.OnlyHost);
+        Assert.True(client.IsOpen(front));
+        Assert.True(client.Heard(SwitchWire.MessageNames) > 0);
+
+        host.Use(bedroom);
+        net.Run(1);
+        Assert.True(client.IsOpen(bedroom));
+
+        int namesHeard = client.Heard(SwitchWire.MessageNames);
+        client.Load(expanded);
+        net.Run(1);
+        Assert.False(client.Replication.Mismatch);
+        Assert.Equal(namesHeard, client.Heard(SwitchWire.MessageNames));
+        Assert.True(client.IsOpen(extra));
+        Assert.True(client.IsOpen(front));
+        Assert.True(client.IsOpen(bedroom));
+
+        host.Use("YARD/Building/MIDDLEROOM/DoorRear");
+        net.Run(1);
+        Assert.True(client.IsOpen("YARD/Building/MIDDLEROOM/DoorRear"));
+    }
+
+    [Fact]
     public void The_hash_of_a_list_changes_with_its_names_their_order_and_their_number()
     {
         ulong hash = SwitchReplication.HashOf(HouseDoors);

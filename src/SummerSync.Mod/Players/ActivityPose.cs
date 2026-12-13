@@ -535,6 +535,7 @@ namespace SummerSync.Unity.Players
                 }
 
                 stream = Copy(actions.Stream.transform, "Stream").GetComponent<ParticleEmitter>();
+                PlayerActions.TintPeeRed(stream);
                 if (actions.PeeSound != null)
                 {
                     sound = Copy(actions.PeeSound.transform, "Pee sound").GetComponent<AudioSource>();

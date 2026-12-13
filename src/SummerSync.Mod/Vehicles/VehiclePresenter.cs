@@ -131,7 +131,10 @@ namespace SummerSync.Unity.Vehicles
         // velocity to it on every frame, and the hand gives it to whatever it lets go of (dump of 2026-10-12).
         private const string CarriedVelocityVariable = "PlayerVelocity";
 
-        // The vehicles this build knows how to share, read once from the files it carries.
+        // The vehicles this build knows how to share, read once from the files it carries, and the numbered copies
+        // registered for this world.
+        private static VehicleDefinition[] baseCatalog;
+        private static readonly List<VehicleDefinition> copyCatalog = new List<VehicleDefinition>();
         private static VehicleDefinition[] catalog;
 
         private readonly Logger log;
@@ -162,6 +165,8 @@ namespace SummerSync.Unity.Vehicles
         private FsmVector3 carriedVelocity;
         private bool simulatesAny;
         private Rigidbody handBody;
+        private Rigidbody grabbedBody;
+        private readonly HashSet<int> grabLocked = new HashSet<int>();
         private Transform touchedRoot;
         private double touchedUntil;
         private Tracked watched;
@@ -178,10 +183,13 @@ namespace SummerSync.Unity.Vehicles
         {
             this.log = log;
             this.manager = manager;
-            if (catalog == null)
+            if (baseCatalog == null)
             {
-                catalog = LoadCatalog(log);
+                baseCatalog = LoadCatalog(log);
             }
+
+            copyCatalog.Clear();
+            RebuildCatalog();
         }
 
         private static VehicleDefinition[] LoadCatalog(Logger log)
@@ -218,6 +226,60 @@ namespace SummerSync.Unity.Vehicles
             return found.ToArray();
         }
 
+        private static void RebuildCatalog()
+        {
+            var all = new List<VehicleDefinition>(baseCatalog ?? new VehicleDefinition[0]);
+            all.AddRange(copyCatalog);
+            catalog = all.ToArray();
+        }
+
+        internal VehicleDefinition RegisterCopyOf(string baseNick, string rootName, string nick, string sharedKey)
+        {
+            VehicleDefinition source = null;
+            for (int i = 0; baseCatalog != null && i < baseCatalog.Length; i++)
+            {
+                if (baseCatalog[i].Nick == baseNick)
+                {
+                    source = baseCatalog[i];
+                    break;
+                }
+            }
+
+            if (source == null)
+            {
+                log.Warning(LogCategory.Vehicle, "No vehicle '" + baseNick + "' in the catalog: no copy called '" + rootName + "'.");
+                return null;
+            }
+
+            for (int i = 0; i < copyCatalog.Count; i++)
+            {
+                if (copyCatalog[i].RootName == rootName)
+                {
+                    return copyCatalog[i].Nick == nick && copyCatalog[i].SharedKey == sharedKey ? copyCatalog[i] : null;
+                }
+            }
+
+            for (int i = 0; baseCatalog != null && i < baseCatalog.Length; i++)
+            {
+                if (baseCatalog[i].RootName == rootName || baseCatalog[i].Nick == nick)
+                {
+                    log.Warning(LogCategory.Vehicle, "A vehicle called '" + rootName + "' or '" + nick + "' already exists: the copy is not shared.");
+                    return null;
+                }
+            }
+
+            VehicleDefinition copy = source.CopyAs(rootName, nick, sharedKey);
+            copyCatalog.Add(copy);
+            RebuildCatalog();
+            log.Info(LogCategory.Vehicle, "Vehicle copy registered: '" + rootName + "' (" + nick + ").");
+            return copy;
+        }
+
+        internal void Refresh(double now)
+        {
+            nextSearch = now;
+        }
+
         /// <summary>The vehicles this build knows how to share, from its data files. Empty before the first presenter exists.</summary>
         public static VehicleDefinition[] Catalog
         {
@@ -243,6 +305,8 @@ namespace SummerSync.Unity.Vehicles
                 current = vehicles;
                 player = localPlayer;
                 playerMotor = null;
+                grabbedBody = null;
+                grabLocked.Clear();
                 nextSearch = now + FirstSearchDelay;
                 searched = false;
             }
@@ -284,9 +348,9 @@ namespace SummerSync.Unity.Vehicles
                 {
                     driven = vehicle;
                 }
-                else if (handBody != null && vehicle.Body == handBody)
+                else if ((handBody != null && vehicle.Body == handBody) || (grabbedBody != null && vehicle.Body == grabbedBody))
                 {
-                    // The moped can be picked up and carried. In the hand it is this machine's, like at the wheel.
+                    // The moped can be picked up and carried, and GrabAnything can grab any vehicle: in hand it is this machine's.
                     carried = vehicle;
                 }
                 else if (vehicle.Root == touchedRoot && now < touchedUntil && !(vehicle.Shared.Held && vehicle.Shared.Role == BodyRole.Follow))
@@ -671,6 +735,53 @@ namespace SummerSync.Unity.Vehicles
         public void SetInHand(Rigidbody body)
         {
             handBody = body;
+        }
+
+        /// <summary>The vehicle body currently held by GrabAnything (or null).</summary>
+        internal void SetGrabbed(Rigidbody body)
+        {
+            grabbedBody = body;
+        }
+
+        /// <summary>Marks a vehicle body as locked in place by GrabAnything (or unlocked).</summary>
+        internal void SetGrabLocked(Rigidbody body, bool locked)
+        {
+            if (body == null)
+            {
+                return;
+            }
+
+            if (locked)
+            {
+                grabLocked.Add(body.GetInstanceID());
+            }
+            else
+            {
+                grabLocked.Remove(body.GetInstanceID());
+            }
+        }
+
+        internal bool Tracks(Rigidbody body)
+        {
+            if (body == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < tracked.Count; i++)
+            {
+                if (tracked[i].Body == body)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool IsGrabLocked(Rigidbody body)
+        {
+            return body != null && grabLocked.Contains(body.GetInstanceID());
         }
 
         /// <summary>
@@ -1574,7 +1685,7 @@ namespace SummerSync.Unity.Vehicles
                     continue;
                 }
 
-                var vehicle = new Tracked(definition, root, body, current.AddLocal(root.name, PoseOf(root)), log);
+                var vehicle = new Tracked(definition, root, body, current.AddLocal(root.name, PoseOf(root), Protocol.HostPlayerId, definition.SharedKey), log);
                 tracked.Add(vehicle);
                 log.Info(LogCategory.Vehicle, vehicle.Describe());
                 HookRescues(vehicle);
@@ -1617,26 +1728,37 @@ namespace SummerSync.Unity.Vehicles
 
         private void Simulate(Tracked vehicle, SharedBody shared)
         {
+            Rigidbody body = vehicle.Body;
+            bool grabbed = grabbedBody != null && body == grabbedBody;
+            bool grabHeld = grabbed || IsGrabLocked(body);
             bool taken = vehicle.Following;
             vehicle.Restore(taken);
+            if (grabHeld)
+            {
+                body.isKinematic = true;
+                body.useGravity = false;
+            }
+
             if (taken)
             {
                 Watch(vehicle, "another machine simulated it until now");
             }
 
-            Rigidbody body = vehicle.Body;
             BodyPose pose;
             BodyMotion motion;
             if (shared.TakeHandOff(out pose, out motion))
             {
-                // Someone else drove it until now: it goes on from where and how they left it.
-                vehicle.Root.position = new Vector3(pose.X, pose.Y, pose.Z);
-                vehicle.Root.rotation = new Quaternion(pose.QX, pose.QY, pose.QZ, pose.QW);
-                if (!body.isKinematic)
+                if (!grabbed)
                 {
-                    body.velocity = new Vector3(motion.VX, motion.VY, motion.VZ);
-                    body.angularVelocity = new Vector3(motion.AX, motion.AY, motion.AZ);
-                    body.WakeUp();
+                    // Someone else drove it until now: it goes on from where and how they left it.
+                    vehicle.Root.position = new Vector3(pose.X, pose.Y, pose.Z);
+                    vehicle.Root.rotation = new Quaternion(pose.QX, pose.QY, pose.QZ, pose.QW);
+                    if (!body.isKinematic)
+                    {
+                        body.velocity = new Vector3(motion.VX, motion.VY, motion.VZ);
+                        body.angularVelocity = new Vector3(motion.AX, motion.AY, motion.AZ);
+                        body.WakeUp();
+                    }
                 }
             }
 
@@ -1659,7 +1781,7 @@ namespace SummerSync.Unity.Vehicles
             Vector3 at = vehicle.Root.position;
             Quaternion turned = vehicle.Root.rotation;
             bool creeps = (at - vehicle.ToldAt).sqrMagnitude > CreepDistance * CreepDistance || Quaternion.Angle(turned, vehicle.ToldTurn) > CreepTurn;
-            awake = creeps;
+            awake = creeps || grabbed;
             if (!body.isKinematic)
             {
                 Vector3 velocity = body.velocity;

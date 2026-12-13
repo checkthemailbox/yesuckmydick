@@ -100,6 +100,7 @@ namespace SummerSync.Unity.Players
             stream = streamAt == null ? null : streamAt.gameObject;
             Transform emitter = camera == null ? null : camera.Find(StreamEmitterPath);
             Stream = emitter == null ? null : emitter.GetComponent<ParticleEmitter>();
+            TintPeeRed(Stream);
             StreamTurn = emitter == null ? Quaternion.identity : Quaternion.Inverse(camera.rotation) * emitter.rotation;
             Transform sound = player.Find(PeeSoundPath);
             PeeSound = sound == null ? null : sound.GetComponent<AudioSource>();
@@ -146,6 +147,48 @@ namespace SummerSync.Unity.Players
         private bool Alive
         {
             get { return drinkHand != null || smoking != null || stream != null; }
+        }
+
+        /// <summary>Tints a pee particle emitter bright crimson red while preserving original fade alpha.</summary>
+        internal static void TintPeeRed(ParticleEmitter emitter)
+        {
+            if (emitter == null)
+            {
+                return;
+            }
+
+            ParticleAnimator animator = emitter.GetComponent<ParticleAnimator>();
+            if (animator != null)
+            {
+                Color[] colors = animator.colorAnimation;
+                if (colors != null && colors.Length > 0)
+                {
+                    for (int i = 0; i < colors.Length; i++)
+                    {
+                        float fade = i < colors.Length - 1 ? 0.85f : 0.65f;
+                        colors[i] = new Color(fade, 0.03f, 0.03f, colors[i].a);
+                    }
+
+                    animator.colorAnimation = colors;
+                    animator.doesAnimateColor = true;
+                }
+            }
+
+            Renderer renderer = emitter.GetComponent<Renderer>();
+            if (renderer != null && renderer.material != null)
+            {
+                Material mat = renderer.material;
+                if (mat.HasProperty("_TintColor"))
+                {
+                    Color currentColor = mat.GetColor("_TintColor");
+                    mat.SetColor("_TintColor", new Color(0.85f, 0.03f, 0.03f, currentColor.a));
+                }
+                else if (mat.HasProperty("_Color"))
+                {
+                    Color currentColor = mat.color;
+                    mat.color = new Color(0.85f, 0.03f, 0.03f, currentColor.a);
+                }
+            }
         }
 
         /// <summary>Finds them under the local player and says what was found. The other players' copies take them from here.</summary>

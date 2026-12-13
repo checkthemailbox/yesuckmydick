@@ -232,9 +232,9 @@ namespace SummerSync.Unity.Vehicles
             for (int i = 0; remotes != null && i < remotes.Count; i++)
             {
                 PlayerPose pose = remotes[i].Shown;
-                if (remotes[i].InWorld && pose.Parent == vehicle.Shared.Id && !pose.Driving && pose.Seat == seat)
+                if (remotes[i].InWorld && pose.Parent == vehicle.Shared.Id && !pose.Driving && pose.Seat == seat && pose.Belted)
                 {
-                    return pose.Belted;
+                    return true;
                 }
             }
 

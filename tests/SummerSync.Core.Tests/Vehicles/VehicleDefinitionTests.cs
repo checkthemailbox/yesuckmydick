@@ -157,6 +157,24 @@ public class VehicleDefinitionTests
     }
 
     [Fact]
+    public void A_vehicle_copy_keeps_its_shape_under_a_new_root_name_and_key()
+    {
+        VehicleDefinition van = VehicleDefinition.Parse(Van);
+        VehicleDefinition copy = van.CopyAs("HAYOSIKO COPY", "van2", "test-van-2");
+
+        Assert.NotSame(van, copy);
+        Assert.Equal("HAYOSIKO COPY", copy.RootName);
+        Assert.Equal("van2", copy.Nick);
+        Assert.Equal("test-van-2", copy.SharedKey);
+        Assert.Null(van.SharedKey);
+        Assert.Equal(van.DriveTriggerPath, copy.DriveTriggerPath);
+        Assert.Equal(van.StarterPath, copy.StarterPath);
+        Assert.Equal(van.ExitMargin, copy.ExitMargin);
+        Assert.Same(van.Knobs, copy.Knobs);
+        Assert.Same(van.Seats, copy.Seats);
+    }
+
+    [Fact]
     public void A_vehicle_may_have_no_key_no_inside_and_no_lights()
     {
         VehicleDefinition moped = VehicleDefinition.Parse("""

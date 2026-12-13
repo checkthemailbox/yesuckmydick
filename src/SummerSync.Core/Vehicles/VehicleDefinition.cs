@@ -696,6 +696,22 @@ namespace SummerSync.Core.Vehicles
         /// <summary>How far below a seat a player's root may be to be offered it, if its file does not say.</summary>
         public const float DefaultSeatBelow = 0.5f;
 
+        public string SharedKey { get; private set; }
+
+        public VehicleDefinition CopyAs(string rootName, string nick, string sharedKey)
+        {
+            if (string.IsNullOrEmpty(rootName) || string.IsNullOrEmpty(nick))
+            {
+                throw new ArgumentException("A copied vehicle needs a root name and a nick.");
+            }
+
+            var copy = (VehicleDefinition)MemberwiseClone();
+            copy.RootName = rootName;
+            copy.Nick = nick;
+            copy.SharedKey = sharedKey;
+            return copy;
+        }
+
         /// <exception cref="FormatException">The text is not a vehicle definition. The message says why.</exception>
         public static VehicleDefinition Parse(string json)
         {

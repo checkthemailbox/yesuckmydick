@@ -234,6 +234,8 @@ namespace SummerSync.Unity.Objects
         private bool heldLayerReported;
         private bool ghostReported;
         private Tracked lastInHand;
+        private Rigidbody grabbedBody;
+        private readonly HashSet<int> grabLocked = new HashSet<int>();
         private HashSet<string> carParts;
         private double frameNow;
         private Vector3 nearPlayer;
@@ -259,6 +261,40 @@ namespace SummerSync.Unity.Objects
         /// a worn helmet where its wearer's game has it.
         /// </summary>
         public HelmetPlace HelmetHeads { get; set; }
+
+        /// <summary>The loose body currently held by GrabAnything (or null).</summary>
+        internal void SetGrabbed(Rigidbody body)
+        {
+            grabbedBody = body;
+        }
+
+        /// <summary>Marks a loose body as locked in place by GrabAnything (or unlocked).</summary>
+        internal void SetGrabLocked(Rigidbody body, bool locked)
+        {
+            if (body == null)
+            {
+                return;
+            }
+
+            if (locked)
+            {
+                grabLocked.Add(body.GetInstanceID());
+            }
+            else
+            {
+                grabLocked.Remove(body.GetInstanceID());
+            }
+        }
+
+        internal bool Tracks(Rigidbody body)
+        {
+            return body != null && byBody.ContainsKey(body.GetInstanceID());
+        }
+
+        private bool IsGrabLocked(Rigidbody body)
+        {
+            return body != null && grabLocked.Contains(body.GetInstanceID());
+        }
 
         /// <summary>
         /// Once per frame, after the game has moved everything. <paramref name="localPlayer"/> is the player's
@@ -295,6 +331,8 @@ namespace SummerSync.Unity.Objects
                 handAt = null;
                 handSearched = false;
                 lastInHand = null;
+                grabbedBody = null;
+                grabLocked.Clear();
                 handTook = null;
                 handLost = 0;
             }
@@ -914,6 +952,16 @@ namespace SummerSync.Unity.Objects
                 return lastInHand == null ? null : lastInHand.Shared;
             }
 
+            if (grabbedBody != null)
+            {
+                Tracked grabbedItem;
+                if (byBody.TryGetValue(grabbedBody.GetInstanceID(), out grabbedItem))
+                {
+                    lastInHand = grabbedItem;
+                    return grabbedItem.Shared;
+                }
+            }
+
             // Put away to be used as a tool, it is still in the hand, whatever the joint says meanwhile.
             if (lastInHand != null && IsPutAway(lastInHand))
             {
@@ -1287,12 +1335,23 @@ namespace SummerSync.Unity.Objects
 
             // Switched off by the hand, its body is not in the physics: only its place is read.
             bool live = !item.PutAway;
+            bool grabbed = grabbedBody != null && body == grabbedBody;
+            bool grabHeld = grabbed || IsGrabLocked(body);
             bool started = item.MadeKinematic;
             ushort rode = item.ShownOn;
             if (started)
             {
                 item.MadeKinematic = false;
-                body.isKinematic = false;
+                if (!grabHeld)
+                {
+                    body.isKinematic = false;
+                }
+            }
+
+            if (grabHeld)
+            {
+                body.isKinematic = true;
+                body.useGravity = false;
             }
 
             item.ShownOn = 0;
@@ -1301,6 +1360,8 @@ namespace SummerSync.Unity.Objects
             BodyMotion motion;
             if (shared.TakeHandOff(out pose, out motion))
             {
+                if (!grabbed)
+                {
                 var position = new Vector3(pose.X, pose.Y, pose.Z);
                 var rotation = new Quaternion(pose.QX, pose.QY, pose.QZ, pose.QW);
                 var velocity = new Vector3(motion.VX, motion.VY, motion.VZ);
@@ -1345,6 +1406,7 @@ namespace SummerSync.Unity.Objects
                     {
                         HoldDepenetration(item);
                     }
+                }
                 }
 
                 item.Quiet = false;
@@ -1392,6 +1454,7 @@ namespace SummerSync.Unity.Objects
             }
 
             bool awake = live && !body.isKinematic && !body.IsSleeping();
+            bool reportAwake = awake || grabbed;
             if (awake)
             {
                 Vector3 velocity = body.velocity;
@@ -1412,7 +1475,7 @@ namespace SummerSync.Unity.Objects
             Transform carrierRoot;
             Vector3 at = item.Transform.position;
             Watch(item, shared, at, new Vector3(motion.VX, motion.VY, motion.VZ));
-            if ((awake || shared.Held) && vehicles.TryGetCarrier(at, out carrier, out carrierRoot))
+            if ((reportAwake || shared.Held) && vehicles.TryGetCarrier(at, out carrier, out carrierRoot))
             {
                 Quaternion toVehicle = Quaternion.Inverse(carrierRoot.rotation);
                 Vector3 place = carrierRoot.InverseTransformPoint(at);
@@ -1432,14 +1495,14 @@ namespace SummerSync.Unity.Objects
                 }
 
                 shared.ReportCarried(
-                    PoseOf(item.Transform), carrier, new BodyPose(place.x, place.y, place.z, turned.x, turned.y, turned.z, turned.w), motion, awake);
+                    PoseOf(item.Transform), carrier, new BodyPose(place.x, place.y, place.z, turned.x, turned.y, turned.z, turned.w), motion, reportAwake);
             }
             else
             {
-                shared.Report(PoseOf(item.Transform), motion, awake);
+                shared.Report(PoseOf(item.Transform), motion, reportAwake);
             }
 
-            item.Quiet = !awake && !shared.Held;
+            item.Quiet = !reportAwake && !shared.Held;
             item.AtRest = false;
         }
 

@@ -241,6 +241,15 @@ namespace SummerSync.Unity.World
             }
         }
 
+        internal void Refresh(double now)
+        {
+            if (current != null)
+            {
+                searchTanksUntil = now + TankSearchSeconds;
+                nextSearch = now;
+            }
+        }
+
         // The vehicles' tanks not found yet; with <paramref name="missing"/>, the ones still not found are named in it.
         // Returns how many were found now.
         private int SearchTanks(double now, List<string> missing)

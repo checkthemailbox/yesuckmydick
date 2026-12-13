@@ -257,6 +257,15 @@ namespace SummerSync.Unity.World
             return current.Count + " door(s) and switch(es) written to " + path + ".";
         }
 
+        internal void Refresh(double now)
+        {
+            if (current != null)
+            {
+                found = false;
+                nextSearch = now;
+            }
+        }
+
         /// <summary>
         /// How many doors of the vehicle with that root object are known here, and whether any of them is open:
         /// for whoever wants to know if what happens inside it can be heard outside.

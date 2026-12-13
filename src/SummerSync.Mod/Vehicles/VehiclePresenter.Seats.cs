@@ -24,7 +24,7 @@ namespace SummerSync.Unity.Vehicles
     /// at the seat (a kinematic body, as the game's driver hangs from one), keeps "PlayerStop" and "Crouch.PlayerInCar"
     /// on while seated and gives back what they were on getting out. The player's state says which seat, and whether the
     /// belt is on and a helmet worn, for the machine that runs the vehicle's physics (the passenger's head) and for the
-    /// others. A seat someone else sits in is not offered.
+    /// others. Any number of players may sit in the same seat; their figures overlap there rather than one being turned away.
     /// </summary>
     internal sealed partial class VehiclePresenter
     {
@@ -237,7 +237,7 @@ namespace SummerSync.Unity.Vehicles
                         continue;
                     }
 
-                    if (!SeatThere(candidate, s) || SeatTaken(candidate, s))
+                    if (!SeatThere(candidate, s))
                     {
                         continue;
                     }
@@ -280,20 +280,21 @@ namespace SummerSync.Unity.Vehicles
             return false;
         }
 
-        // Whether another player sits there.
-        private bool SeatTaken(Tracked vehicle, int seat)
+        // How many players sit there, the local one included.
+        private int SeatOccupants(Tracked vehicle, int seat)
         {
+            int count = seatedIn == vehicle && seatIndex == seat ? 1 : 0;
             IList<RemotePlayer> remotes = manager.Players == null ? null : manager.Players.Remotes;
             for (int i = 0; remotes != null && i < remotes.Count; i++)
             {
                 PlayerPose pose = remotes[i].Shown;
                 if (remotes[i].InWorld && pose.Parent == vehicle.Shared.Id && !pose.Driving && pose.Seat == seat + 1)
                 {
-                    return true;
+                    count++;
                 }
             }
 
-            return false;
+            return count;
         }
 
         private void Offer()
@@ -533,12 +534,6 @@ namespace SummerSync.Unity.Vehicles
                 return;
             }
 
-            if (SeatTakenBefore(vehicle, seatIndex))
-            {
-                LeaveSeat(true, "another player sat in it at the same moment and keeps it");
-                return;
-            }
-
             // What the game's own machines may have changed meanwhile (a menu, sleeping): seated is seated.
             playerStop.Value = true;
             crouchInCar.Value = true;
@@ -596,23 +591,6 @@ namespace SummerSync.Unity.Vehicles
                         + (vehicle.Following ? " (another machine runs it)" : " (this machine runs it)"))
                 + ". " + seatRefusals + " time(s) asked in vain this session"
                 + (seatRefusalsSaid == SeatRefusalsLogged ? " (no more of these lines this session)." : "."));
-        }
-
-        // Whether a player with a smaller number sits in the same seat: two who sat down at once, the smaller number keeps it.
-        private bool SeatTakenBefore(Tracked vehicle, int seat)
-        {
-            byte me = manager.Session == null ? (byte)0 : manager.Session.LocalPlayerId;
-            IList<RemotePlayer> remotes = manager.Players == null ? null : manager.Players.Remotes;
-            for (int i = 0; remotes != null && i < remotes.Count; i++)
-            {
-                PlayerPose pose = remotes[i].Shown;
-                if (remotes[i].Id < me && remotes[i].InWorld && pose.Parent == vehicle.Shared.Id && !pose.Driving && pose.Seat == seat + 1)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         // Back on the player's feet where the seat is, as the game lets a driver out.
@@ -765,11 +743,6 @@ namespace SummerSync.Unity.Vehicles
                     return "That seat is not in the vehicle.";
                 }
 
-                if (SeatTaken(vehicle, number - 1))
-                {
-                    return "Someone sits there.";
-                }
-
                 if (LookUpGlobals() == null)
                 {
                     return "The game's player was not found as expected.";
@@ -783,11 +756,23 @@ namespace SummerSync.Unity.Vehicles
             for (int s = 0; s < seats.Length; s++)
             {
                 text.Append(' ').Append(s + 1).Append(' ').Append(seats[s].Name).Append(" (")
-                    .Append(!SeatThere(vehicle, s) ? "not in the vehicle" : seatedIn == vehicle && seatIndex == s ? "you" + (seatBelted ? ", belted" : string.Empty) : SeatTaken(vehicle, s) ? "taken" : "free")
+                    .Append(!SeatThere(vehicle, s) ? "not in the vehicle" : SeatOccupants(vehicle, s) == 0 ? "free" : SeatText(vehicle, s))
                     .Append(", belt: ").Append(Belt(seats[s])).Append(')');
             }
 
             return text.Append(". 'ss seat 1' (or 2, 3...) sits down, 'ss seat off' gets up, 'ss seat belt' puts the belt on or off.").ToString();
+        }
+
+        private string SeatText(Tracked vehicle, int seat)
+        {
+            int count = SeatOccupants(vehicle, seat);
+            if (seatedIn == vehicle && seatIndex == seat)
+            {
+                int others = count - 1;
+                return "you" + (seatBelted ? ", belted" : string.Empty) + (others == 1 ? " and 1 other" : others > 1 ? " and " + others + " others" : string.Empty);
+            }
+
+            return count + (count == 1 ? " occupant" : " occupants");
         }
 
         private static string Belt(VehicleSeat seat)

@@ -35,10 +35,14 @@ namespace SummerSync.Unity
         private bool leftMainMenu;
         private PlayerPresenter players;
         private ObjectPresenter objects;
+        private GrabAnythingSync grabAnything;
+        private bool grabAnythingFailed;
         private PerPlayerThings perPlayer;
         private FrameMeter frameMeter;
         private bool perPlayerFailed;
         private VehiclePresenter vehicles;
+        private MopedFleetSync mopeds;
+        private bool mopedsFailed;
         private DoorSync doors;
         private WorldSync world;
         private bool worldFailed;
@@ -1072,6 +1076,7 @@ namespace SummerSync.Unity
             // Only names are drawn in OnGUI, with explicit rectangles: no need for Unity's layout pass.
             useGUILayout = false;
             vehicles = new VehiclePresenter(ModRuntime.Log, ModRuntime.Network.Manager);
+            mopeds = new MopedFleetSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
             players = new PlayerPresenter(ModRuntime.Log, ModRuntime.Network.Manager, transform, vehicles);
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
@@ -1089,6 +1094,7 @@ namespace SummerSync.Unity
             photo = new WorldPhoto(ModRuntime.Log);
             MenuClicks.Forget();
             objects = new ObjectPresenter(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
+            grabAnything = new GrabAnythingSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles, objects);
             perPlayer = new PerPlayerThings(ModRuntime.Log, ModRuntime.Network.Manager);
             objects.HelmetHeads = players.TryHelmetPlace;
             doors = new DoorSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
@@ -1559,6 +1565,46 @@ namespace SummerSync.Unity
             {
                 return;
             }
+
+            if (!grabAnythingFailed && !vehiclesFailed && !objectsFailed)
+            {
+                try
+                {
+                    grabAnything.LateUpdate(ModRuntime.Network.Now, players.LocalPlayer);
+                }
+                catch (Exception exception)
+                {
+                    grabAnythingFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Authority, "GrabAnything multiplayer sync failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("grabAnything.LateUpdate");
+
+            if (!mopedsFailed && !vehiclesFailed)
+            {
+                try
+                {
+                    if (mopeds.LateUpdate(ModRuntime.Network.Now, players.LocalPlayer))
+                    {
+                        vehicles.Refresh(ModRuntime.Network.Now);
+                        if (!doorsFailed)
+                        {
+                            doors.Refresh(ModRuntime.Network.Now);
+                        }
+
+                        if (!fuelFailed)
+                        {
+                            fuel.Refresh(ModRuntime.Network.Now);
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    mopedsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Vehicle, "Making the session's extra mopeds failed; only the game's own one is shared until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("mopeds.LateUpdate");
 
             // The vehicles first: a player who rides one is read and placed relative to it.
             if (!vehiclesFailed)

@@ -164,6 +164,8 @@ namespace SummerSync.Core.World
                 throw new ArgumentException("One state per switch is required.");
             }
 
+            ulong hashBefore = listHash;
+            int countBefore = keys.Count;
             keys.Clear();
             values.Clear();
             toApply.Clear();
@@ -175,11 +177,34 @@ namespace SummerSync.Core.World
             Shared = IsHost && keys.Count > 0;
             if (IsHost)
             {
+                var subscribed = new List<byte>(subscribers);
+
                 // Clients that loaded before the host did have been waiting for this.
                 var waiting = new List<byte>(hellos.Keys);
                 for (int i = 0; i < waiting.Count; i++)
                 {
                     Answer(waiting[i]);
+                }
+
+                if (hashBefore != listHash || countBefore != keys.Count)
+                {
+                    int told = 0;
+                    for (int i = 0; i < subscribed.Count; i++)
+                    {
+                        byte client = subscribed[i];
+                        if (!subscribers.Contains(client) || waiting.Contains(client))
+                        {
+                            continue;
+                        }
+
+                        SendNamedWorld(client);
+                        told++;
+                    }
+
+                    if (told > 0)
+                    {
+                        log.Info(LogCategory.Fsm, "This world's doors and switches changed: their names and states went again to " + told + " player(s).");
+                    }
                 }
             }
         }
@@ -414,6 +439,7 @@ namespace SummerSync.Core.World
             bool same = hello.Key == listHash && hello.Value == keys.Count;
             if (same)
             {
+                named.Remove(client);
                 writer.Reset();
                 writer.WriteByte(SwitchWire.MessageStates);
                 writer.WriteByte(1);
@@ -423,13 +449,7 @@ namespace SummerSync.Core.World
             }
             else
             {
-                named.Add(client);
-                int messages = SendNames(client);
-                writer.Reset();
-                writer.WriteByte(SwitchWire.MessageNamedStates);
-                writer.WriteUInt16((ushort)keys.Count);
-                WriteBits();
-                session.Send(client, writer.Buffer, 0, writer.Length, true);
+                int messages = SendNamedWorld(client);
                 log.Warning(
                     LogCategory.Fsm,
                     "Player " + client + " has " + hello.Value + " door(s) and switch(es) and this world has " + keys.Count
@@ -440,6 +460,18 @@ namespace SummerSync.Core.World
             {
                 subscribers.Add(client);
             }
+        }
+
+        private int SendNamedWorld(byte client)
+        {
+            named.Add(client);
+            int messages = SendNames(client);
+            writer.Reset();
+            writer.WriteByte(SwitchWire.MessageNamedStates);
+            writer.WriteUInt16((ushort)keys.Count);
+            WriteBits();
+            session.Send(client, writer.Buffer, 0, writer.Length, true);
+            return messages;
         }
 
         // Host: this world's names, in runs that each fit a message, to a client whose list is not this one. Returns
