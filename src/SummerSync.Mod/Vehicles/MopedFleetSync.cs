@@ -33,6 +33,7 @@ namespace SummerSync.Unity.Vehicles
         private readonly VehiclePresenter vehicles;
         private readonly HashSet<int> registered = new HashSet<int>();
         private readonly HashSet<int> failed = new HashSet<int>();
+        private readonly Dictionary<int, GameObject> spawned = new Dictionary<int, GameObject>();
         private TallyReplication current;
         private GameObject template;
         private bool templateFailed;
@@ -73,6 +74,7 @@ namespace SummerSync.Unity.Vehicles
             {
                 registered.Clear();
                 failed.Clear();
+                spawned.Clear();
                 template = null;
                 templateFailed = false;
                 if (current == null)
@@ -83,8 +85,6 @@ namespace SummerSync.Unity.Vehicles
 
                 return false;
             }
-
-            PrepareTemplate();
 
             if (current == null || manager.Session == null || manager.Session.State != SessionState.Connected)
             {
@@ -112,13 +112,18 @@ namespace SummerSync.Unity.Vehicles
                 current.RequestAll();
             }
 
-            if (localPlayer == null || (manager.Session.Role != SessionRole.Host && !hostKnows))
+            if (manager.Session.Role != SessionRole.Host && !hostKnows)
             {
                 return false;
             }
 
             bool changed = false;
             int wanted = Math.Max(1, Math.Min(highest, HardLimit));
+            if (wanted >= 2)
+            {
+                PrepareTemplate();
+            }
+
             for (int index = 2; index <= wanted; index++)
             {
                 changed |= EnsureCopy(index);
@@ -140,6 +145,12 @@ namespace SummerSync.Unity.Vehicles
 
         private bool EnsureCopy(int index)
         {
+            GameObject already;
+            if (spawned.TryGetValue(index, out already) && already != null)
+            {
+                return false;
+            }
+
             if (failed.Contains(index))
             {
                 return false;
@@ -158,6 +169,7 @@ namespace SummerSync.Unity.Vehicles
             Transform existing = VehiclePresenter.FindRoot(rootName);
             if (existing != null)
             {
+                spawned[index] = existing.gameObject;
                 return first;
             }
 
@@ -183,6 +195,7 @@ namespace SummerSync.Unity.Vehicles
                 ResetBodies(copy);
                 ResetState(copy.transform, definition);
                 copy.SetActive(true);
+                spawned[index] = copy;
                 log.Info(LogCategory.Vehicle, "Moped " + index + " of " + Math.Max(1, highest) + " made at the house as '" + rootName + "'.");
                 return true;
             }
@@ -321,7 +334,7 @@ namespace SummerSync.Unity.Vehicles
             int slot = index - 2;
             float[] along = { 1.7f, -1.7f, 3.4f, -3.4f };
             int row = slot / along.Length;
-            return Anchor + new Vector3(-1.2f - 1.2f * row, 0.08f, along[slot % along.Length]);
+            return Anchor + new Vector3(-1.2f - 1.2f * row, 0f, along[slot % along.Length]);
         }
 
         private struct ChildHome

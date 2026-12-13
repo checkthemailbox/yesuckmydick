@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using SummerSync.Core.World;
 using Xunit;
 
@@ -22,6 +23,24 @@ namespace SummerSync.Core.Tests.World
             Assert.False(GrabWire.TryParseKey("body/test", out _));
             Assert.False(GrabWire.TryParseKey("ga/short", out _));
             Assert.False(GrabWire.TryParseKey("ga/zzzzzzzzzzzzzzzz", out _));
+        }
+
+        [Fact]
+        public void HashPath_matches_utf8_fnv1a_for_ascii_and_unicode()
+        {
+            string[] samples = { "YARD/Building/Sofa#0", "KITCHEN/le\u00f1a/p\u00f6yt\u00e4#2", "Item/\uD83D\uDE97/roof" };
+            for (int s = 0; s < samples.Length; s++)
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(samples[s]);
+                ulong expected = 14695981039346656037UL;
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    expected ^= bytes[i];
+                    expected *= 1099511628211UL;
+                }
+
+                Assert.Equal(expected, GrabWire.HashPath(samples[s]));
+            }
         }
 
         [Fact]

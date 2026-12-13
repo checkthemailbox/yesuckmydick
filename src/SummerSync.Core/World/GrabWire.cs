@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Text;
 
 namespace SummerSync.Core.World
 {
@@ -46,7 +45,7 @@ namespace SummerSync.Core.World
         private const int Far = 100000000;
         private const float MaxSpeed = 320f;
 
-        /// <summary>Deterministic 64-bit FNV-1a hash of a scene object path.</summary>
+        /// <summary>Deterministic 64-bit FNV-1a hash of a scene object path (UTF-8, zero-allocation).</summary>
         public static ulong HashPath(string path)
         {
             if (string.IsNullOrEmpty(path))
@@ -54,12 +53,43 @@ namespace SummerSync.Core.World
                 return 0UL;
             }
 
-            byte[] bytes = Encoding.UTF8.GetBytes(path);
             ulong hash = 14695981039346656037UL;
-            for (int i = 0; i < bytes.Length; i++)
+            for (int i = 0; i < path.Length; i++)
             {
-                hash ^= bytes[i];
-                hash *= 1099511628211UL;
+                char c = path[i];
+                if (c < 0x80)
+                {
+                    hash ^= (byte)c;
+                    hash *= 1099511628211UL;
+                }
+                else if (c < 0x800)
+                {
+                    hash ^= (byte)(0xC0 | (c >> 6));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | (c & 0x3F));
+                    hash *= 1099511628211UL;
+                }
+                else if (char.IsHighSurrogate(c) && i + 1 < path.Length && char.IsLowSurrogate(path[i + 1]))
+                {
+                    int cp = 0x10000 + (((c - 0xD800) << 10) | (path[++i] - 0xDC00));
+                    hash ^= (byte)(0xF0 | (cp >> 18));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | ((cp >> 12) & 0x3F));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | ((cp >> 6) & 0x3F));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | (cp & 0x3F));
+                    hash *= 1099511628211UL;
+                }
+                else
+                {
+                    hash ^= (byte)(0xE0 | (c >> 12));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | ((c >> 6) & 0x3F));
+                    hash *= 1099511628211UL;
+                    hash ^= (byte)(0x80 | (c & 0x3F));
+                    hash *= 1099511628211UL;
+                }
             }
 
             return hash;

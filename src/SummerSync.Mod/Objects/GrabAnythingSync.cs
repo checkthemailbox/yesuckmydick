@@ -49,10 +49,15 @@ namespace SummerSync.Unity.Objects
         private Transform player;
         private int generation;
 
-        // Path cache for objects observed locally (instance ID -> exact scene path) and lazy reverse index (hash -> Transform).
-        private readonly Dictionary<int, string> knownPaths = new Dictionary<int, string>();
+        // Path/hash cache for objects observed locally (instance ID -> hash) and lazy reverse index (hash -> Transform).
+        private readonly Dictionary<int, ulong> knownHashes = new Dictionary<int, ulong>();
         private readonly Dictionary<ulong, Transform> sceneIndex = new Dictionary<ulong, Transform>();
         private bool sceneIndexed;
+        private GameObject[] lastFieldValues = new GameObject[0];
+        private GameObject lastHoveredGo;
+        private Rigidbody lastHoveredRb;
+        private ulong lastHoveredHash;
+        private bool lastHoveredLocked;
 
         // Local GrabAnything tracking.
         private GameObject activeGrab;
@@ -65,11 +70,11 @@ namespace SummerSync.Unity.Objects
 
         private readonly Dictionary<ulong, LocalLocked> localLocked = new Dictionary<ulong, LocalLocked>();
         private readonly Dictionary<ulong, LocalFlying> localFlying = new Dictionary<ulong, LocalFlying>();
-        private readonly Dictionary<int, bool> hoveredWasLocked = new Dictionary<int, bool>();
 
         // Remote GrabAnything state (applied on all players, including those without GrabAnything.dll).
         private readonly Dictionary<ulong, RemoteObject> remoteObjects = new Dictionary<ulong, RemoteObject>();
         private readonly Dictionary<ulong, GrabState> pendingRemotes = new Dictionary<ulong, GrabState>();
+        private bool pendingRetryAllowed;
         private double nextPendingRetry;
 
         public GrabAnythingSync(Logger log, NetworkManager manager, VehiclePresenter vehicles, ObjectPresenter objects)
@@ -137,18 +142,27 @@ namespace SummerSync.Unity.Objects
         {
             vehicles.SetGrabbed(null);
             objects.SetGrabbed(null);
-            knownPaths.Clear();
+            knownHashes.Clear();
             sceneIndex.Clear();
             sceneIndexed = false;
             activeGrab = null;
             activeGrabRb = null;
             activeGrabHash = 0UL;
             activeGrabTracked = false;
+            lastHoveredGo = null;
+            lastHoveredRb = null;
+            lastHoveredHash = 0UL;
+            lastHoveredLocked = false;
+            for (int i = 0; i < lastFieldValues.Length; i++)
+            {
+                lastFieldValues[i] = null;
+            }
+
             localLocked.Clear();
             localFlying.Clear();
-            hoveredWasLocked.Clear();
             remoteObjects.Clear();
             pendingRemotes.Clear();
+            pendingRetryAllowed = false;
         }
 
         private void FindGrabAnythingMod()
@@ -215,19 +229,35 @@ namespace SummerSync.Unity.Objects
             }
 
             goFields = gos.ToArray();
+            lastFieldValues = new GameObject[goFields.Length];
+        }
+
+        private static bool IsPlayerRigPart(GameObject go)
+        {
+            string name = go.name;
+            if (name == "FPSCamera" || name == "PLAYER" || name == "Pivot" || name == "AnimPivot" || name == "Camera" || name == "Hand")
+            {
+                return true;
+            }
+
+            return go.GetComponent<Camera>() != null;
         }
 
         private void UpdateLocalGrab(double now, bool connected)
         {
             GameObject grabbed = null;
             Rigidbody heldRb = rbField == null ? null : rbField.GetValue(grabMod) as Rigidbody;
-            Transform savedParent = parentField == null ? null : parentField.GetValue(grabMod) as Transform;
-            Transform cam = Camera.main != null ? Camera.main.transform : null;
 
             for (int i = 0; i < goFields.Length; i++)
             {
                 GameObject go = goFields[i].GetValue(grabMod) as GameObject;
-                if (go == null || go == player.gameObject || (cam != null && go == cam.gameObject))
+                if (go == null)
+                {
+                    lastFieldValues[i] = null;
+                    continue;
+                }
+
+                if (go == player.gameObject || IsPlayerRigPart(go))
                 {
                     continue;
                 }
@@ -240,16 +270,42 @@ namespace SummerSync.Unity.Objects
                         grabbed = go;
                     }
                 }
-                else
+                else if (go != lastFieldValues[i])
                 {
-                    // Hovered/targeted world object: cache its original deterministic scene path before it is ever reparented.
-                    string hoveredPath = EnsurePath(go.transform, null);
-                    WatchHoveredLock(go, hoveredPath, connected);
+                    // Only cache path/hash once when a field changes to a new GameObject (zero work on steady frames).
+                    lastFieldValues[i] = go;
+                    ulong hash = EnsureHash(go.transform, null);
+                    if (i == 1)
+                    {
+                        lastHoveredGo = go;
+                        lastHoveredRb = go.GetComponent<Rigidbody>();
+                        lastHoveredHash = hash;
+                        lastHoveredLocked = lastHoveredRb != null && lastHoveredRb.isKinematic && !lastHoveredRb.useGravity;
+                    }
                 }
             }
 
-            // Fallback: if heldRb itself is currently parented under the player (GrabAnything active grab).
-            if (grabbed == null && heldRb != null && heldRb.transform.IsChildOf(player))
+            // Watch only the single currently hovered object's cached Rigidbody for unlock transitions (zero GetComponent/allocations).
+            if (connected && lastHoveredGo != null && lastHoveredRb != null && lastHoveredHash != 0UL)
+            {
+                bool nowLocked = lastHoveredRb.isKinematic && !lastHoveredRb.useGravity;
+                if (nowLocked != lastHoveredLocked)
+                {
+                    lastHoveredLocked = nowLocked;
+                    if (!nowLocked && localLocked.Remove(lastHoveredHash))
+                    {
+                        bool isVehicle = vehicles.Tracks(lastHoveredRb);
+                        bool isLoose = !isVehicle && objects.Tracks(lastHoveredRb);
+                        bool isTracked = isVehicle || isLoose;
+                        if (isVehicle) vehicles.SetGrabLocked(lastHoveredRb, false);
+                        else if (isLoose) objects.SetGrabLocked(lastHoveredRb, false);
+                        SendState(lastHoveredHash, lastHoveredGo.transform, lastHoveredRb, GrabFlags.Dynamic | (isTracked ? GrabFlags.TrackedBody : GrabFlags.None));
+                    }
+                }
+            }
+
+            // Fallback: if heldRb itself is currently parented under the player (and not part of the player rig).
+            if (grabbed == null && heldRb != null && heldRb.transform.IsChildOf(player) && !IsPlayerRigPart(heldRb.gameObject))
             {
                 grabbed = heldRb.gameObject;
             }
@@ -268,6 +324,7 @@ namespace SummerSync.Unity.Objects
 
                 if (activeGrab != null)
                 {
+                    Transform savedParent = parentField == null ? null : parentField.GetValue(grabMod) as Transform;
                     OnLocalGrabStart(savedParent, now, connected);
                 }
             }
@@ -296,16 +353,22 @@ namespace SummerSync.Unity.Objects
 
             if (connected)
             {
-                UpdateLocalLocked(now);
-                UpdateLocalFlying(now);
+                if (localLocked.Count > 0)
+                {
+                    UpdateLocalLocked(now);
+                }
+
+                if (localFlying.Count > 0)
+                {
+                    UpdateLocalFlying(now);
+                }
             }
         }
 
         private void OnLocalGrabStart(Transform savedParent, double now, bool connected)
         {
             Transform originalParent = savedParent != null && !savedParent.IsChildOf(player) ? savedParent : null;
-            string path = EnsurePath(activeGrab.transform, originalParent);
-            activeGrabHash = GrabWire.HashPath(path);
+            activeGrabHash = EnsureHash(activeGrab.transform, originalParent);
 
             Rigidbody rb = activeGrabRb;
             bool isVehicle = vehicles.Tracks(rb);
@@ -430,56 +493,6 @@ namespace SummerSync.Unity.Objects
                     LastPos = released.transform.position,
                     LastRot = released.transform.rotation,
                 };
-            }
-        }
-
-        // Detects when the player aims at a locked object and unlocks it directly (or locks a hovered object without picking it up).
-        private void WatchHoveredLock(GameObject go, string path, bool connected)
-        {
-            if (go == null || !connected || string.IsNullOrEmpty(path))
-            {
-                return;
-            }
-
-            Rigidbody rb = go.GetComponent<Rigidbody>();
-            if (rb == null)
-            {
-                return;
-            }
-
-            int id = go.GetInstanceID();
-            bool nowLocked = rb.isKinematic && !rb.useGravity;
-            bool wasLocked;
-            if (!hoveredWasLocked.TryGetValue(id, out wasLocked))
-            {
-                hoveredWasLocked[id] = nowLocked;
-                return;
-            }
-
-            if (nowLocked == wasLocked)
-            {
-                return;
-            }
-
-            hoveredWasLocked[id] = nowLocked;
-            ulong hash = GrabWire.HashPath(path);
-            if (hash == 0UL || remoteObjects.ContainsKey(hash))
-            {
-                return;
-            }
-
-            bool isVehicle = vehicles.Tracks(rb);
-            bool isLoose = !isVehicle && objects.Tracks(rb);
-            bool isTracked = isVehicle || isLoose;
-            if (!nowLocked)
-            {
-                // Unlocked while aimed at.
-                if (localLocked.Remove(hash))
-                {
-                    if (isVehicle) vehicles.SetGrabLocked(rb, false);
-                    else if (isLoose) objects.SetGrabLocked(rb, false);
-                    SendState(hash, go.transform, rb, GrabFlags.Dynamic | (isTracked ? GrabFlags.TrackedBody : GrabFlags.None));
-                }
             }
         }
 
@@ -651,6 +664,11 @@ namespace SummerSync.Unity.Objects
             Transform target = ResolveByHash(hash);
             if (target == null)
             {
+                if (!pendingRemotes.ContainsKey(hash))
+                {
+                    pendingRetryAllowed = true;
+                }
+
                 pendingRemotes[hash] = state;
                 return;
             }
@@ -733,12 +751,14 @@ namespace SummerSync.Unity.Objects
 
         private void UpdatePendingRemotes(double now)
         {
-            if (pendingRemotes.Count == 0 || now < nextPendingRetry)
+            if (!pendingRetryAllowed || pendingRemotes.Count == 0 || now < nextPendingRetry)
             {
                 return;
             }
 
-            nextPendingRetry = now + 2.0;
+            // Re-scan at most once per newly arrived unresolved hash so missing host-only objects never stall FPS.
+            pendingRetryAllowed = false;
+            nextPendingRetry = now + 5.0;
             RebuildSceneIndex();
             var resolved = new List<KeyValuePair<ulong, GrabState>>();
             foreach (KeyValuePair<ulong, GrabState> pair in pendingRemotes)
@@ -863,9 +883,9 @@ namespace SummerSync.Unity.Objects
             }
 
             int id = node.gameObject.GetInstanceID();
-            if (!knownPaths.ContainsKey(id))
+            if (!knownHashes.ContainsKey(id))
             {
-                knownPaths[id] = path;
+                knownHashes[id] = hash;
             }
 
             int count = node.childCount;
@@ -890,24 +910,24 @@ namespace SummerSync.Unity.Objects
             }
         }
 
-        private string EnsurePath(Transform node, Transform originalParent)
+        private ulong EnsureHash(Transform node, Transform originalParent)
         {
             int id = node.gameObject.GetInstanceID();
-            string cached;
-            if (knownPaths.TryGetValue(id, out cached))
+            ulong cached;
+            if (knownHashes.TryGetValue(id, out cached))
             {
                 return cached;
             }
 
             string path = BuildPath(node, originalParent);
-            knownPaths[id] = path;
             ulong hash = GrabWire.HashPath(path);
+            knownHashes[id] = hash;
             if (!sceneIndex.ContainsKey(hash))
             {
                 sceneIndex[hash] = node;
             }
 
-            return path;
+            return hash;
         }
 
         private string BuildPath(Transform node, Transform originalParent)
