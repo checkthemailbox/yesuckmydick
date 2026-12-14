@@ -1269,6 +1269,12 @@ namespace SummerSync.Unity
 
             // After the network: the lines that just came in show this frame.
             bool windowOpen = (!pickerFailed && picker.IsOpen) || (!worldsFailed && (worldWindow.IsOpen || worldWindow.Creating));
+            if (!radioFailed)
+            {
+                radio.InputFrame(HostWorld.InMenu || windowOpen || (!chatFailed && chat.IsOpen) || (!reportFailed && report.IsOpen));
+                windowOpen |= radio.IsOpen;
+            }
+            ChatInput.RadioHolding = !radioFailed && radio.IsOpen;
             if (!chatFailed)
             {
                 try
@@ -2788,6 +2794,7 @@ namespace SummerSync.Unity
             GUISkin plain = GUI.skin;
             DrawScreens(plain);
             Ui.Ui.Begin();
+            if (!radioFailed) radio.DrawMenu();
             if (!reportFailed)
             {
                 try
@@ -3065,6 +3072,8 @@ namespace SummerSync.Unity
 
         private void OnDestroy()
         {
+            ChatInput.RadioHolding = false;
+            if (radio != null) radio.Release();
             ReleaseOptimizer();
             if (report != null)
             {

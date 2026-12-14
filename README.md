@@ -6,6 +6,25 @@ licensed under GPL-3.0. It keeps the SummerSync mod ID, DLL name and settings.
 Do not install both clients, another multiplayer mod or an unmodified copy of
 SummerSync alongside it. The old BepInEx DLL and TCP server are incompatible.
 
+## Lake Radio
+
+Install the radio build of `Mods/SummerSync.dll` on each computer. Both
+frequencies use the same playlist. Each car can play a different track.
+Turning the radio off silences it without stopping the station clock.
+
+Each computer checks the local `LakeSyncRadio` folder beside `mysummercar.exe`
+first, then its `LakeRadio-v1` cache in the mod settings. Missing tracks are
+requested individually from a pinned revision of [mscsongs](https://github.com/checkthemailbox/mscsongs) via Steam HTTP.
+The DLL checks each track against the embedded SHA-256 manifest. The host
+relays track choices and timestamps, not the audio. If the repository is not
+available or Steam HTTP fails, use the matching local Ogg files. An older
+DLL won't follow the new per-car controls.
+
+For a different music collection, run `python3 tools/radio.py SONG_DIR GAME_DIR`
+with FFmpeg and ffprobe installed, then run `python3 tools/radio_manifest.py
+GAME_DIR/LakeSyncRadio` before rebuilding. Use a new music commit and matching
+URL for new tracks. Everyone needs the same manifest and exact encoded files.
+
 ## Multiplayer chat
 
 Press **T** after hosting or joining a session. Type a line, press **Enter** to
@@ -93,7 +112,7 @@ One relay serves one world with 2-4 players. It forwards packets, not Unity
 physics. The host's game runs the world and must stay connected. Use only
 with trusted friends on a private LAN or VPN. The relay has no passwords or
 encryption. Do not expose it to the internet. The mod shares the host's save
-and radio music with guests, plus mod lists, character customizations and
+and radio selections with guests, plus mod lists, character customizations and
 some log messages between players. Logs can include Steam IDs and file paths.
 
 ## What to check in the game

@@ -44,9 +44,11 @@ namespace SummerSync.Unity.Players
         /// <summary>The same for a window of the mod's that is typed in (the bug report), apart from the chat's own.</summary>
         public static bool WindowHolding { get; set; }
 
+        public static bool RadioHolding { get; set; }
+
         private static bool Held
         {
-            get { return Holding || WindowHolding; }
+            get { return Holding || WindowHolding || RadioHolding; }
         }
 
         /// <summary>Patches the game's input once per process. Safe to call every time.</summary>
