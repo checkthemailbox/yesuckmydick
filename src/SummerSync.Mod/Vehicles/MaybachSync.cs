@@ -415,12 +415,12 @@ namespace SummerSync.Unity.Vehicles
 
         private static void HideFerndaleRenderers(Transform root)
         {
-            // Hide ONLY Ferndale's exterior shell (body, bootlid, windshield, exhaust).
-            // KEEP RadioPivot (working MSC car radio), LOD/MESH/muscle_interior (seats/carpet/headliner),
-            // LOD/MESH/muscle_dashboard, LOD/MESH/muscle_gauges, LOD/MESH/muscle_mirror_rear,
+            // Hide Ferndale's exterior shell AND Ferndale's green interior/door panels so our custom
+            // MSC-textured cream leather & burled walnut Maybach interior shows cleanly, while KEEPING
+            // RadioPivot (working MSC car radio), LOD/MESH/muscle_gauges, LOD/MESH/muscle_mirror_rear,
             // LOD/Dashboard (gauges, needles, knobs, ignition, shifter, levers, pedals),
-            // LOD/Seatbelts, LOD/InteriorLight, and DriverDoors interior door panels!
-            string[] hideWholeBranches = { "MESH", "Bootlid", "Windshield", "Exhaust" };
+            // LOD/Seatbelts, and LOD/InteriorLight completely intact and interactive!
+            string[] hideWholeBranches = { "MESH", "DriverDoors", "Bootlid", "Windshield", "Exhaust" };
             for (int b = 0; b < hideWholeBranches.Length; b++)
             {
                 Transform branch = root.Find(hideWholeBranches[b]);
@@ -432,28 +432,8 @@ namespace SummerSync.Unity.Vehicles
                 }
             }
 
-            // On DriverDoors, hide outer Ferndale door metal/mirrors/glass but KEEP interior door panels ("panel", "panel 1").
-            Transform doors = root.Find("DriverDoors");
-            if (doors != null)
-            {
-                Renderer[] doorRenderers = doors.GetComponentsInChildren<Renderer>(true);
-                for (int i = 0; i < doorRenderers.Length; i++)
-                {
-                    Renderer r = doorRenderers[i];
-                    if (r == null) continue;
-                    string n = r.transform.name;
-                    if (n.Equals("panel", StringComparison.OrdinalIgnoreCase)
-                        || n.Equals("panel 1", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    r.enabled = false;
-                }
-            }
-
-            // Inside LOD/MESH, hide ONLY the exterior chassis/window meshes; keep muscle_interior,
-            // muscle_dashboard, muscle_gauges, muscle_mirror_rear, and linelocklight visible!
+            // Inside LOD/MESH, hide Ferndale's chassis, windows, green muscle_interior, and muscle_dashboard,
+            // keeping ONLY muscle_gauges, muscle_mirror_rear, and linelocklight visible!
             Transform lodMesh = root.Find("LOD/MESH");
             if (lodMesh != null)
             {
@@ -461,6 +441,7 @@ namespace SummerSync.Unity.Vehicles
                 {
                     "muscle_chassis", "muscle_chassis 1", "muscle_windows",
                     "windshield", "glass_sides", "glass_rear",
+                    "muscle_interior", "muscle_dashboard",
                 };
                 for (int i = 0; i < lodMesh.childCount; i++)
                 {

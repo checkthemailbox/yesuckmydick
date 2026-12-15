@@ -37,6 +37,8 @@ namespace SummerSync.Unity.Weapons
         private TallyReplication currentTallies;
         private WeaponRig localRig;
         private Camera attachedCamera;
+        private float savedBaseFov;
+        private bool fovModified;
         private AudioSource localAudio;
         private Vector3 lastPlayerPos;
         private bool hasLastPlayerPos;
@@ -168,6 +170,11 @@ namespace SummerSync.Unity.Weapons
                     Input.GetAxisRaw("Mouse X"),
                     Input.GetAxisRaw("Mouse Y"),
                     localAudio);
+                UpdateAdsFov(cam, loadout.ActiveSpec, localRig.AdsBlend);
+            }
+            else
+            {
+                RestoreAdsFov();
             }
 
             if (now >= nextNetworkPublish)
@@ -292,18 +299,20 @@ namespace SummerSync.Unity.Weapons
             }
             else
             {
-                FireRaycastPellets(aimOrigin, aimDir, muzzle, spec, true);
+                float adsFactor = localRig != null ? localRig.AdsBlend : 0f;
+                FireRaycastPellets(aimOrigin, aimDir, muzzle, spec, true, adsFactor);
             }
 
             PublishLocalState(now, aimDir, true);
         }
 
-        private void FireRaycastPellets(Vector3 origin, Vector3 dir, Vector3 muzzle, WeaponSpec spec, bool applyPhysics)
+        private void FireRaycastPellets(Vector3 origin, Vector3 dir, Vector3 muzzle, WeaponSpec spec, bool applyPhysics, float adsBlend)
         {
             int pellets = Math.Max(1, spec.Pellets);
+            float spread = spec.SpreadDegrees * Mathf.Lerp(1f, 0.32f, adsBlend);
             for (int i = 0; i < pellets; i++)
             {
-                Vector3 shotDir = ApplySpread(dir, spec.SpreadDegrees);
+                Vector3 shotDir = ApplySpread(dir, spread);
                 Vector3 end = origin + shotDir * spec.Range;
 
                 RaycastHit hit;
@@ -691,7 +700,7 @@ namespace SummerSync.Unity.Weapons
                     }
                     else
                     {
-                        FireRaycastPellets(muzzle, aim, muzzle, spec, false);
+                        FireRaycastPellets(muzzle, aim, muzzle, spec, false, 0f);
                     }
                 }
 
@@ -739,6 +748,7 @@ namespace SummerSync.Unity.Weapons
 
         private void DestroyLocalRig()
         {
+            RestoreAdsFov();
             if (localRig != null)
             {
                 localRig.Destroy();
@@ -747,6 +757,54 @@ namespace SummerSync.Unity.Weapons
 
             attachedCamera = null;
             localAudio = null;
+        }
+
+        private void UpdateAdsFov(Camera cam, WeaponSpec spec, float adsBlend)
+        {
+            if (cam == null) return;
+
+            if (spec == null || adsBlend <= 0.001f)
+            {
+                if (fovModified)
+                {
+                    cam.fieldOfView = savedBaseFov;
+                    fovModified = false;
+                }
+                else
+                {
+                    savedBaseFov = cam.fieldOfView;
+                }
+
+                return;
+            }
+
+            if (!fovModified)
+            {
+                savedBaseFov = cam.fieldOfView;
+                fovModified = true;
+            }
+
+            float zoomDelta;
+            switch (spec.Id)
+            {
+                case WeaponId.Rpg: zoomDelta = 26f; break;
+                case WeaponId.Rifle: zoomDelta = 20f; break;
+                case WeaponId.Smg: zoomDelta = 14f; break;
+                default: zoomDelta = 12f; break;
+            }
+
+            float targetFov = Mathf.Max(28f, savedBaseFov - zoomDelta);
+            cam.fieldOfView = Mathf.Lerp(savedBaseFov, targetFov, adsBlend);
+        }
+
+        private void RestoreAdsFov()
+        {
+            if (fovModified && attachedCamera != null && savedBaseFov > 10f)
+            {
+                attachedCamera.fieldOfView = savedBaseFov;
+            }
+
+            fovModified = false;
         }
 
         private void DestroyRemoteGuns()
@@ -825,9 +883,29 @@ namespace SummerSync.Unity.Weapons
 
         private void DrawCrosshair()
         {
+            float ads = localRig != null ? localRig.AdsBlend : 0f;
             float cx = Screen.width * 0.5f;
             float cy = Screen.height * 0.5f;
-            float gap = Input.GetMouseButton(1) ? 4f : 8f;
+
+            // When aiming down sights, fade out the wide hipfire crosshair (draw a crisp center dot or RPG rangefinder!).
+            if (ads > 0.7f)
+            {
+                if (loadout.Active == WeaponId.Rpg)
+                {
+                    GUI.DrawTexture(new Rect(cx - 18f, cy, 36f, 1.5f), amberTex);
+                    GUI.DrawTexture(new Rect(cx, cy - 12f, 1.5f, 28f), amberTex);
+                    GUI.DrawTexture(new Rect(cx - 10f, cy + 8f, 20f, 1.5f), amberTex);
+                    GUI.DrawTexture(new Rect(cx - 6f, cy + 15f, 12f, 1.5f), amberTex);
+                }
+                else
+                {
+                    GUI.DrawTexture(new Rect(cx - 1f, cy - 1f, 2f, 2f), whiteTex);
+                }
+
+                return;
+            }
+
+            float gap = Mathf.Lerp(8f, 3f, ads);
             float len = 7f;
             GUI.DrawTexture(new Rect(cx - gap - len, cy - 1f, len, 2f), whiteTex);
             GUI.DrawTexture(new Rect(cx + gap, cy - 1f, len, 2f), whiteTex);
@@ -865,7 +943,7 @@ namespace SummerSync.Unity.Weapons
             }
             else
             {
-                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "LMB FIRE  |  RMB AIM  |  R RELOAD  |  G HOLSTER", hudSubStyle);
+                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "LMB FIRE  |  RMB ADS  |  R RELOAD  |  G HOLSTER", hudSubStyle);
             }
 
             // 5-slot weapon strip (keys 5..9 or Tab/Scroll).

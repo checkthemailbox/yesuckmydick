@@ -89,6 +89,11 @@ namespace SummerSync.Unity.Weapons
             get { return root != null && pivot != null; }
         }
 
+        public float AdsBlend
+        {
+            get { return adsBlend; }
+        }
+
         public Vector3 MuzzleWorldPosition
         {
             get
@@ -167,9 +172,10 @@ namespace SummerSync.Unity.Weapons
                 return;
             }
 
-            recoilZ = Mathf.Min(recoilZ + spec.RecoilKick, spec.RecoilKick * 2.2f);
-            recoilPitch = Mathf.Min(recoilPitch + spec.RecoilPitch, spec.RecoilPitch * 2.4f);
-            recoilRoll = UnityEngine.Random.Range(-3.2f, 3.2f);
+            float recoilScale = Mathf.Lerp(1f, 0.58f, adsBlend);
+            recoilZ = Mathf.Min(recoilZ + spec.RecoilKick * recoilScale, spec.RecoilKick * 2.0f);
+            recoilPitch = Mathf.Min(recoilPitch + spec.RecoilPitch * recoilScale, spec.RecoilPitch * 2.2f);
+            recoilRoll = UnityEngine.Random.Range(-2.8f, 2.8f) * recoilScale;
             slideBack = 1f;
             triggerPull = 1f;
             flashTimer = spec.IsExplosive ? 0.11f : 0.055f;
@@ -226,9 +232,9 @@ namespace SummerSync.Unity.Weapons
             equipProgress = Mathf.MoveTowards(equipProgress, 1f, dt * 4.2f);
             float equipEase = 1f - Mathf.Pow(1f - equipProgress, 3f);
 
-            // ADS lerp.
+            // ADS lerp (snappy 9.0/s iron-sight transition).
             float targetAds = (aiming && !reloading && firstPerson) ? 1f : 0f;
-            adsBlend = Mathf.MoveTowards(adsBlend, targetAds, dt * 7.5f);
+            adsBlend = Mathf.MoveTowards(adsBlend, targetAds, dt * 9.0f);
 
             // Recoil spring recovery.
             float damp = Mathf.Exp(-dt * 14f);
@@ -623,12 +629,12 @@ namespace SummerSync.Unity.Weapons
         {
             switch (id)
             {
-                case WeaponId.Pistol: return new Vector3(0.20f, -0.19f, 0.42f);
-                case WeaponId.Smg: return new Vector3(0.22f, -0.21f, 0.44f);
-                case WeaponId.Shotgun: return new Vector3(0.23f, -0.22f, 0.36f);
-                case WeaponId.Rifle: return new Vector3(0.22f, -0.21f, 0.38f);
-                case WeaponId.Rpg: return new Vector3(0.25f, -0.20f, 0.30f);
-                default: return new Vector3(0.22f, -0.20f, 0.40f);
+                case WeaponId.Pistol: return new Vector3(0.20f, -0.17f, 0.42f);
+                case WeaponId.Smg: return new Vector3(0.21f, -0.19f, 0.44f);
+                case WeaponId.Shotgun: return new Vector3(0.22f, -0.19f, 0.40f);
+                case WeaponId.Rifle: return new Vector3(0.21f, -0.19f, 0.40f);
+                case WeaponId.Rpg: return new Vector3(0.24f, -0.18f, 0.34f);
+                default: return new Vector3(0.21f, -0.19f, 0.40f);
             }
         }
 
@@ -636,12 +642,12 @@ namespace SummerSync.Unity.Weapons
         {
             switch (id)
             {
-                case WeaponId.Pistol: return new Vector3(0f, -0.105f, 0.34f);
-                case WeaponId.Smg: return new Vector3(0f, -0.135f, 0.34f);
-                case WeaponId.Shotgun: return new Vector3(0f, -0.125f, 0.28f);
-                case WeaponId.Rifle: return new Vector3(0f, -0.145f, 0.30f);
-                case WeaponId.Rpg: return new Vector3(0.06f, -0.135f, 0.22f);
-                default: return new Vector3(0f, -0.12f, 0.32f);
+                case WeaponId.Pistol: return new Vector3(0.00f, -0.072f, 0.32f);
+                case WeaponId.Smg: return new Vector3(0.00f, -0.105f, 0.33f);
+                case WeaponId.Shotgun: return new Vector3(0.00f, -0.095f, 0.32f);
+                case WeaponId.Rifle: return new Vector3(0.00f, -0.092f, 0.30f);
+                case WeaponId.Rpg: return new Vector3(0.044f, -0.108f, 0.25f);
+                default: return new Vector3(0.00f, -0.095f, 0.32f);
             }
         }
 

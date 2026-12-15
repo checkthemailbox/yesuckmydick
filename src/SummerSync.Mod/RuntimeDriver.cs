@@ -48,6 +48,7 @@ namespace SummerSync.Unity
         private bool maybachFailed;
         private WeaponSystem weapons;
         private bool weaponsFailed;
+        private bool weaponsHudFailed;
         private DoorSync doors;
         private WorldSync world;
         private bool worldFailed;
@@ -1577,19 +1578,6 @@ namespace SummerSync.Unity
 
         private void LateUpdateParts()
         {
-            if (!weaponsFailed && weapons != null && !HostWorld.InMenu)
-            {
-                try
-                {
-                    weapons.OnGUI();
-                }
-                catch (Exception exception)
-                {
-                    weaponsFailed = true;
-                    ModRuntime.Log.Error(LogCategory.Player, "Weapon HUD failed until the main menu loads again. " + exception);
-                }
-            }
-
             if (playersFailed)
             {
                 return;
@@ -2921,7 +2909,7 @@ namespace SummerSync.Unity
                 }
             }
 
-            if (!weaponsFailed && weapons != null && !HostWorld.InMenu)
+            if (!weaponsFailed && !weaponsHudFailed && weapons != null && !HostWorld.InMenu)
             {
                 try
                 {
@@ -2929,7 +2917,7 @@ namespace SummerSync.Unity
                 }
                 catch (Exception exception)
                 {
-                    weaponsFailed = true;
+                    weaponsHudFailed = true;
                     ModRuntime.Log.Error(LogCategory.Player, "Weapon HUD failed until the main menu loads again. " + exception);
                 }
             }
