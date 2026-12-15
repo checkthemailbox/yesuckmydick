@@ -252,6 +252,19 @@ namespace SummerSync.Core.Weapons
             shotSequence++;
             return WeaponFireOutcome.Fired;
         }
+
+        /// <summary>Consumes pod juice / battery percent and emits a synced action sequence (e.g. vape exhale).</summary>
+        public void RecordVapePuff(int juiceUsed)
+        {
+            if (active != WeaponId.Vape)
+            {
+                return;
+            }
+
+            int index = (int)active - 1;
+            loaded[index] = Math.Max(0, loaded[index] - Math.Max(1, juiceUsed));
+            shotSequence++;
+        }
     }
 
     /// <summary>
@@ -263,6 +276,7 @@ namespace SummerSync.Core.Weapons
         public WeaponId Weapon;
         public int ShotSequence;
         public bool Reloading;
+        public bool Inhaling;
         public float AimX;
         public float AimY;
         public float AimZ;
@@ -295,7 +309,7 @@ namespace SummerSync.Core.Weapons
 
         public static int[] Encode(WeaponWireState state)
         {
-            int flags = state.Reloading ? 1 : 0;
+            int flags = (state.Reloading ? 1 : 0) | (state.Inhaling ? 2 : 0);
             return new[]
             {
                 (int)state.Weapon,
@@ -316,7 +330,7 @@ namespace SummerSync.Core.Weapons
             }
 
             int rawWeapon = values[0];
-            if (rawWeapon < 0 || rawWeapon > (int)WeaponId.Rpg)
+            if (rawWeapon < 0 || rawWeapon > (int)WeaponId.Vape)
             {
                 rawWeapon = 0;
             }
@@ -324,6 +338,7 @@ namespace SummerSync.Core.Weapons
             state.Weapon = (WeaponId)rawWeapon;
             state.ShotSequence = values[1];
             state.Reloading = (values[2] & 1) != 0;
+            state.Inhaling = (values[2] & 2) != 0;
             state.AimX = values[3] / (float)Scale;
             state.AimY = values[4] / (float)Scale;
             state.AimZ = values[5] / (float)Scale;

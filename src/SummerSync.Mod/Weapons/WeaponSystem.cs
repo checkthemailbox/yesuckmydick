@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using HutongGames.PlayMaker;
 using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 using SummerSync.Core.Weapons;
@@ -42,15 +43,27 @@ namespace SummerSync.Unity.Weapons
         private float savedBaseFov;
         private bool fovModified;
         private AudioSource localAudio;
+        private AudioSource vapeInhaleAudio;
         private Vector3 lastPlayerPos;
         private bool hasLastPlayerPos;
         private double nextNetworkPublish;
         private WeaponId lastPublishedWeapon = WeaponId.None;
         private int lastPublishedShot = -1;
         private bool lastPublishedReload;
+        private bool lastPublishedInhale;
         private float dryFireBannerTimer;
         private string statusBanner;
         private float statusBannerTimer;
+
+        // Vape puff & continuous exhale plume state
+        private bool vapeInhaling;
+        private float vapeInhaleTime;
+        private float vapeTipWispTimer;
+        private float vapeExhaleRemaining;
+        private float vapeExhaleDuration;
+        private float vapeExhaleStrength;
+        private float vapeExhalePuffTimer;
+        private bool vapeBlinkerLocked;
 
         private GUIStyle hudBoxStyle;
         private GUIStyle hudTitleStyle;
@@ -93,6 +106,9 @@ namespace SummerSync.Unity.Weapons
             public int LastShotSeq;
             public float ReloadTimer;
             public float ReloadDuration;
+            public float VapeExhaleRemaining;
+            public float VapeExhaleDuration;
+            public float VapeExhaleTick;
         }
 
         public WeaponSystem(Logger log, NetworkManager manager, PlayerPresenter players, VehiclePresenter vehicles)
@@ -146,8 +162,16 @@ namespace SummerSync.Unity.Weapons
 
             if (gunsAllowed && !inVehicle && !blockInput && !Cursor.visible)
             {
-                HandleLocalInput(now, cam);
+                HandleLocalInput(now, cam, dt);
             }
+            else if (vapeInhaling)
+            {
+                StopVapeInhaleAudio();
+                vapeInhaling = false;
+                vapeInhaleTime = 0f;
+            }
+
+            TickLocalVapeExhale(dt, cam);
 
             bool reloadFinished = loadout.Tick(dt);
             if (reloadFinished)
@@ -168,7 +192,10 @@ namespace SummerSync.Unity.Weapons
             if (localRig != null && localRig.IsAlive)
             {
                 localRig.SetWeapon(loadout.Active);
-                bool aiming = loadout.IsEquipped && !blockInput && !Cursor.visible && Input.GetMouseButton(1);
+                bool isVape = loadout.Active == WeaponId.Vape;
+                bool aiming = isVape
+                    ? vapeInhaling
+                    : (loadout.IsEquipped && !blockInput && !Cursor.visible && Input.GetMouseButton(1));
                 localRig.UpdateAnimation(
                     dt,
                     loadout.ActiveSpec,
@@ -180,7 +207,7 @@ namespace SummerSync.Unity.Weapons
                     Input.GetAxisRaw("Mouse X"),
                     Input.GetAxisRaw("Mouse Y"),
                     localAudio);
-                UpdateAdsFov(cam, loadout.ActiveSpec, localRig.AdsBlend);
+                UpdateAdsFov(cam, loadout.ActiveSpec, isVape ? 0f : localRig.AdsBlend);
                 if (cam != null && destruction.CameraShake > 0.01f)
                 {
                     float s = destruction.CameraShake * 0.045f;
@@ -207,10 +234,11 @@ namespace SummerSync.Unity.Weapons
             UpdateRemoteGuns(dt);
         }
 
-        private void HandleLocalInput(double now, Camera cam)
+        private void HandleLocalInput(double now, Camera cam, float dt)
         {
             if (ModRuntime.GunToggleKey != null && ModRuntime.GunToggleKey.GetKeybindDown())
             {
+                ResetVapeInhale();
                 loadout.ToggleEquip();
                 ShowBanner(loadout.IsEquipped ? loadout.ActiveSpec.Name : "Holstered");
                 PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
@@ -218,6 +246,7 @@ namespace SummerSync.Unity.Weapons
 
             if (ModRuntime.GunCycleKey != null && ModRuntime.GunCycleKey.GetKeybindDown())
             {
+                ResetVapeInhale();
                 loadout.Cycle(1);
                 if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
                 PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
@@ -228,21 +257,25 @@ namespace SummerSync.Unity.Weapons
             else if (Input.GetKeyDown(KeyCode.Alpha7)) { SelectAndAnnounce(WeaponId.Shotgun, now, cam); }
             else if (Input.GetKeyDown(KeyCode.Alpha8)) { SelectAndAnnounce(WeaponId.Rifle, now, cam); }
             else if (Input.GetKeyDown(KeyCode.Alpha9)) { SelectAndAnnounce(WeaponId.Rpg, now, cam); }
+            else if (Input.GetKeyDown(KeyCode.Alpha0)) { SelectAndAnnounce(WeaponId.Vape, now, cam); }
 
             if (!loadout.IsEquipped)
             {
+                ResetVapeInhale();
                 return;
             }
 
             float wheel = Input.GetAxis("Mouse ScrollWheel");
             if (wheel > 0.05f)
             {
+                ResetVapeInhale();
                 loadout.Cycle(1);
                 if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
                 PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
             }
             else if (wheel < -0.05f)
             {
+                ResetVapeInhale();
                 loadout.Cycle(-1);
                 if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
                 PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
@@ -250,11 +283,20 @@ namespace SummerSync.Unity.Weapons
 
             if (ModRuntime.GunReloadKey != null && ModRuntime.GunReloadKey.GetKeybindDown())
             {
+                ResetVapeInhale();
                 if (loadout.StartReload())
                 {
                     PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
                 }
             }
+
+            if (loadout.Active == WeaponId.Vape)
+            {
+                HandleVapeInput(now, cam, dt);
+                return;
+            }
+
+            ResetVapeInhale();
 
             bool down = Input.GetMouseButtonDown(0);
             bool held = Input.GetMouseButton(0);
@@ -281,6 +323,7 @@ namespace SummerSync.Unity.Weapons
 
         private void SelectAndAnnounce(WeaponId id, double now, Camera cam)
         {
+            ResetVapeInhale();
             if (loadout.Active == id)
             {
                 loadout.Select(WeaponId.None);
@@ -293,6 +336,159 @@ namespace SummerSync.Unity.Weapons
             }
 
             PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+        }
+
+        private void HandleVapeInput(double now, Camera cam, float dt)
+        {
+            const float MaxBlinkerSeconds = 3.8f;
+
+            bool held = Input.GetMouseButton(0);
+            if (!held)
+            {
+                vapeBlinkerLocked = false;
+            }
+
+            if (loadout.IsReloading)
+            {
+                ResetVapeInhale();
+                return;
+            }
+
+            if (held && !vapeBlinkerLocked)
+            {
+                if (loadout.LoadedAmmo <= 0)
+                {
+                    if (localAudio != null) localAudio.PlayOneShot(WeaponAudio.DryClick, 0.7f);
+                    if (loadout.StartReload())
+                    {
+                        ShowBanner("Swapping Fresh Pod...");
+                        PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+                    }
+                    ResetVapeInhale();
+                    return;
+                }
+
+                if (!vapeInhaling)
+                {
+                    vapeInhaling = true;
+                    vapeInhaleTime = 0f;
+                    vapeTipWispTimer = 0.08f;
+                    StartVapeInhaleAudio();
+                    PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+                }
+
+                vapeInhaleTime += dt;
+                vapeTipWispTimer -= dt;
+                if (vapeTipWispTimer <= 0f && localRig != null)
+                {
+                    vapeTipWispTimer = 0.16f;
+                    destruction.SpawnVapeTipWisp(localRig.MuzzleWorldPosition);
+                }
+
+                // Auto-trigger a huge BLINKER exhale once max pull time is reached!
+                if (vapeInhaleTime >= MaxBlinkerSeconds)
+                {
+                    vapeBlinkerLocked = true;
+                    TriggerVapeExhale(now, cam, true);
+                }
+            }
+            else if (vapeInhaling)
+            {
+                if (vapeInhaleTime >= 0.16f)
+                {
+                    TriggerVapeExhale(now, cam, false);
+                }
+                else
+                {
+                    ResetVapeInhale();
+                    PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+                }
+            }
+        }
+
+        private void TriggerVapeExhale(double now, Camera cam, bool blinker)
+        {
+            float strength = Mathf.Clamp(vapeInhaleTime / 3.2f, 0.30f, 1.0f);
+            int juiceUsed = Mathf.Clamp(Mathf.RoundToInt(vapeInhaleTime * 4.5f), 2, 16);
+
+            StopVapeInhaleAudio();
+            vapeInhaling = false;
+            vapeInhaleTime = 0f;
+
+            loadout.RecordVapePuff(juiceUsed);
+
+            // Relieve MSC's PlayerStress just like smoking!
+            FsmFloat stress = FsmVariables.GlobalVariables.FindFsmFloat("PlayerStress");
+            if (stress != null && stress.Value > 0f)
+            {
+                stress.Value = Mathf.Max(0f, stress.Value - (6f + strength * 18f));
+            }
+
+            if (localAudio != null)
+            {
+                localAudio.pitch = UnityEngine.Random.Range(0.94f, 1.05f);
+                localAudio.PlayOneShot(WeaponAudio.VapeExhale, 0.52f + 0.42f * strength);
+            }
+
+            vapeExhaleDuration = 0.80f + 1.05f * strength;
+            vapeExhaleRemaining = vapeExhaleDuration;
+            vapeExhaleStrength = strength;
+            vapeExhalePuffTimer = 0f;
+
+            if (blinker)
+            {
+                ShowBanner("BLINKER! (-STRESS)");
+                destruction.AddCameraShake(0.10f);
+            }
+
+            PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+        }
+
+        private void TickLocalVapeExhale(float dt, Camera cam)
+        {
+            if (vapeExhaleRemaining <= 0f || dt <= 0f) return;
+
+            vapeExhaleRemaining -= dt;
+            vapeExhalePuffTimer -= dt;
+            if (vapeExhalePuffTimer > 0f || cam == null) return;
+
+            vapeExhalePuffTimer = 0.036f;
+            float progress = vapeExhaleDuration > 0.01f
+                ? Mathf.Clamp01(1f - (vapeExhaleRemaining / vapeExhaleDuration))
+                : 1f;
+            Vector3 fwd = cam.transform.forward;
+            Vector3 right = cam.transform.right;
+            Vector3 up = cam.transform.up;
+            Vector3 mouth = cam.transform.position + fwd * 0.34f - up * 0.085f;
+            destruction.SpawnVapeExhaleStep(mouth, fwd, right, up, vapeExhaleStrength, progress);
+        }
+
+        private void StartVapeInhaleAudio()
+        {
+            if (vapeInhaleAudio == null) return;
+            vapeInhaleAudio.clip = WeaponAudio.VapeInhale;
+            vapeInhaleAudio.loop = true;
+            vapeInhaleAudio.volume = 0.58f;
+            vapeInhaleAudio.pitch = UnityEngine.Random.Range(0.96f, 1.04f);
+            if (!vapeInhaleAudio.isPlaying)
+            {
+                vapeInhaleAudio.Play();
+            }
+        }
+
+        private void StopVapeInhaleAudio()
+        {
+            if (vapeInhaleAudio != null && vapeInhaleAudio.isPlaying)
+            {
+                vapeInhaleAudio.Stop();
+            }
+        }
+
+        private void ResetVapeInhale()
+        {
+            StopVapeInhaleAudio();
+            vapeInhaling = false;
+            vapeInhaleTime = 0f;
         }
 
         private void FireLocalWeapon(double now, Camera cam)
@@ -595,7 +791,8 @@ namespace SummerSync.Unity.Weapons
             bool changed = force
                 || loadout.Active != lastPublishedWeapon
                 || loadout.ShotSequence != lastPublishedShot
-                || loadout.IsReloading != lastPublishedReload;
+                || loadout.IsReloading != lastPublishedReload
+                || vapeInhaling != lastPublishedInhale;
 
             if (!changed)
             {
@@ -605,6 +802,7 @@ namespace SummerSync.Unity.Weapons
             lastPublishedWeapon = loadout.Active;
             lastPublishedShot = loadout.ShotSequence;
             lastPublishedReload = loadout.IsReloading;
+            lastPublishedInhale = vapeInhaling;
             nextNetworkPublish = now + 0.08;
 
             Vector3 dir = aimDir.sqrMagnitude > 0.0001f ? aimDir.normalized : Vector3.forward;
@@ -613,6 +811,7 @@ namespace SummerSync.Unity.Weapons
                 Weapon = loadout.Active,
                 ShotSequence = loadout.ShotSequence,
                 Reloading = loadout.IsReloading,
+                Inhaling = vapeInhaling,
                 AimX = dir.x,
                 AimY = dir.y,
                 AimZ = dir.z,
@@ -683,25 +882,55 @@ namespace SummerSync.Unity.Weapons
                 if (spec != null && state.ShotSequence > gun.LastShotSeq)
                 {
                     gun.LastShotSeq = state.ShotSequence;
-                    gun.Rig.TriggerShot(spec);
-                    if (gun.Audio != null)
+                    if (spec.IsVape)
                     {
-                        gun.Audio.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
-                        gun.Audio.PlayOneShot(WeaponAudio.ShotFor(spec.Id), spec.IsExplosive ? 1.0f : 0.85f);
-                    }
-
-                    Vector3 aim = new Vector3(state.AimX, state.AimY, state.AimZ);
-                    if (aim.sqrMagnitude < 0.01f) aim = gun.Rig.MuzzleWorldForward;
-                    aim.Normalize();
-                    Vector3 muzzle = gun.Rig.MuzzleWorldPosition;
-
-                    if (spec.IsExplosive)
-                    {
-                        SpawnRocket(muzzle + aim * 0.25f, aim, spec, false);
+                        if (gun.Audio != null)
+                        {
+                            gun.Audio.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
+                            gun.Audio.PlayOneShot(WeaponAudio.VapeExhale, 0.75f);
+                        }
+                        gun.VapeExhaleDuration = 1.45f;
+                        gun.VapeExhaleRemaining = 1.45f;
+                        gun.VapeExhaleTick = 0f;
                     }
                     else
                     {
-                        FireRaycastPellets(muzzle, aim, muzzle, spec, false, 0f);
+                        gun.Rig.TriggerShot(spec);
+                        if (gun.Audio != null)
+                        {
+                            gun.Audio.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
+                            gun.Audio.PlayOneShot(WeaponAudio.ShotFor(spec.Id), spec.IsExplosive ? 1.0f : 0.85f);
+                        }
+
+                        Vector3 aim = new Vector3(state.AimX, state.AimY, state.AimZ);
+                        if (aim.sqrMagnitude < 0.01f) aim = gun.Rig.MuzzleWorldForward;
+                        aim.Normalize();
+                        Vector3 muzzle = gun.Rig.MuzzleWorldPosition;
+
+                        if (spec.IsExplosive)
+                        {
+                            SpawnRocket(muzzle + aim * 0.25f, aim, spec, false);
+                        }
+                        else
+                        {
+                            FireRaycastPellets(muzzle, aim, muzzle, spec, false, 0f);
+                        }
+                    }
+                }
+
+                if (gun.VapeExhaleRemaining > 0f && avatar.HeadTransform != null)
+                {
+                    gun.VapeExhaleRemaining -= dt;
+                    gun.VapeExhaleTick -= dt;
+                    if (gun.VapeExhaleTick <= 0f)
+                    {
+                        gun.VapeExhaleTick = 0.045f;
+                        float prog = gun.VapeExhaleDuration > 0.01f
+                            ? Mathf.Clamp01(1f - (gun.VapeExhaleRemaining / gun.VapeExhaleDuration))
+                            : 1f;
+                        Transform ht = avatar.HeadTransform;
+                        Vector3 mouth = ht.position + ht.forward * 0.16f - ht.up * 0.08f;
+                        destruction.SpawnVapeExhaleStep(mouth, ht.forward, ht.right, ht.up, 0.85f, prog);
                     }
                 }
 
@@ -721,7 +950,8 @@ namespace SummerSync.Unity.Weapons
                 }
 
                 float reloadP = gun.ReloadDuration > 0f ? Mathf.Clamp01(gun.ReloadTimer / gun.ReloadDuration) : 0f;
-                gun.Rig.UpdateAnimation(dt, spec, false, state.Reloading, reloadP, 1, 0f, 0f, 0f, gun.Audio);
+                bool remoteAim = spec != null && spec.IsVape && state.Inhaling;
+                gun.Rig.UpdateAnimation(dt, spec, remoteAim, state.Reloading, reloadP, 1, 0f, 0f, 0f, gun.Audio);
             }
         }
 
@@ -745,10 +975,16 @@ namespace SummerSync.Unity.Weapons
             localAudio.playOnAwake = false;
             localAudio.loop = false;
             localAudio.spatialBlend = 0f;
+
+            vapeInhaleAudio = localRig.Root.gameObject.AddComponent<AudioSource>();
+            vapeInhaleAudio.playOnAwake = false;
+            vapeInhaleAudio.loop = true;
+            vapeInhaleAudio.spatialBlend = 0f;
         }
 
         private void DestroyLocalRig()
         {
+            ResetVapeInhale();
             RestoreAdsFov();
             if (localRig != null)
             {
@@ -758,6 +994,7 @@ namespace SummerSync.Unity.Weapons
 
             attachedCamera = null;
             localAudio = null;
+            vapeInhaleAudio = null;
         }
 
         private void UpdateAdsFov(Camera cam, WeaponSpec spec, float adsBlend)
@@ -868,7 +1105,10 @@ namespace SummerSync.Unity.Weapons
 
             if (loadout.IsEquipped && !Cursor.visible)
             {
-                DrawCrosshair();
+                if (loadout.Active != WeaponId.Vape)
+                {
+                    DrawCrosshair();
+                }
                 DrawAmmoHud();
             }
 
@@ -919,7 +1159,7 @@ namespace SummerSync.Unity.Weapons
             WeaponSpec spec = loadout.ActiveSpec;
             if (spec == null) return;
 
-            float panelW = 248f;
+            float panelW = 294f;
             float panelH = 92f;
             float x = Screen.width - panelW - 18f;
             float y = Screen.height - panelH - 18f;
@@ -929,32 +1169,57 @@ namespace SummerSync.Unity.Weapons
 
             GUI.Label(new Rect(x + 10f, y + 6f, panelW - 20f, 20f), spec.Name.ToUpperInvariant(), hudTitleStyle);
 
-            string ammoText = loadout.IsReloading
-                ? "RELOADING..."
-                : (loadout.LoadedAmmo.ToString(CultureInfo.InvariantCulture) + " / \u221E");
-            GUI.Label(new Rect(x + 10f, y + 24f, panelW - 20f, 32f), ammoText, hudAmmoStyle);
+            if (spec.IsVape)
+            {
+                string vapeText = loadout.IsReloading
+                    ? "NEW POD..."
+                    : (vapeInhaling ? "PUFFING..." : (vapeExhaleRemaining > 0f ? "EXHALING..." : (loadout.LoadedAmmo.ToString(CultureInfo.InvariantCulture) + "% POD")));
+                GUI.Label(new Rect(x + 10f, y + 24f, panelW - 20f, 32f), vapeText, hudAmmoStyle);
 
-            if (loadout.IsReloading)
-            {
-                GUI.DrawTexture(new Rect(x + 10f, y + 57f, (panelW - 20f) * loadout.ReloadProgress, 5f), amberTex);
-            }
-            else if (dryFireBannerTimer > 0f || loadout.LoadedAmmo == 0)
-            {
-                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "PRESS R TO RELOAD", hudSubStyle);
+                if (loadout.IsReloading)
+                {
+                    GUI.DrawTexture(new Rect(x + 10f, y + 57f, (panelW - 20f) * loadout.ReloadProgress, 5f), amberTex);
+                }
+                else if (vapeInhaling)
+                {
+                    float puffBar = Mathf.Clamp01(vapeInhaleTime / 3.8f);
+                    GUI.DrawTexture(new Rect(x + 10f, y + 57f, (panelW - 20f) * puffBar, 5f), amberTex);
+                }
+                else
+                {
+                    GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "HOLD LMB TO HIT  |  R NEW POD  |  G PUT AWAY", hudSubStyle);
+                }
             }
             else
             {
-                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "LMB FIRE  |  RMB ADS  |  R RELOAD  |  G HOLSTER", hudSubStyle);
+                string ammoText = loadout.IsReloading
+                    ? "RELOADING..."
+                    : (loadout.LoadedAmmo.ToString(CultureInfo.InvariantCulture) + " / \u221E");
+                GUI.Label(new Rect(x + 10f, y + 24f, panelW - 20f, 32f), ammoText, hudAmmoStyle);
+
+                if (loadout.IsReloading)
+                {
+                    GUI.DrawTexture(new Rect(x + 10f, y + 57f, (panelW - 20f) * loadout.ReloadProgress, 5f), amberTex);
+                }
+                else if (dryFireBannerTimer > 0f || loadout.LoadedAmmo == 0)
+                {
+                    GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "PRESS R TO RELOAD", hudSubStyle);
+                }
+                else
+                {
+                    GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "LMB FIRE  |  RMB ADS  |  R RELOAD  |  G HOLSTER", hudSubStyle);
+                }
             }
 
-            // 5-slot weapon strip (keys 5..9 or Tab/Scroll).
+            // 6-slot weapon strip (keys 5..9, 0 or Tab/Scroll).
             float slotW = (panelW - 16f) / WeaponCatalog.All.Length;
             for (int i = 0; i < WeaponCatalog.All.Length; i++)
             {
                 WeaponSpec s = WeaponCatalog.All[i];
                 bool selected = s.Id == loadout.Active;
                 var slotRect = new Rect(x + 8f + i * slotW, y + panelH - 21f, slotW - 2f, 17f);
-                GUI.Label(slotRect, (i + 5) + ":" + s.ShortName, selected ? hudSlotActiveStyle : hudSlotStyle);
+                string keyLabel = i == 5 ? "0" : (i + 5).ToString(CultureInfo.InvariantCulture);
+                GUI.Label(slotRect, keyLabel + ":" + s.ShortName, selected ? hudSlotActiveStyle : hudSlotStyle);
             }
         }
 

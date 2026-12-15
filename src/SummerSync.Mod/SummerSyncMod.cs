@@ -120,10 +120,10 @@ namespace SummerSync.Unity
             ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage, peeStatus);
 
             Settings.AddHeader("Weapons (Guns & RPG Destruction)", false, true);
-            gunsEnabled = Settings.AddCheckBox("gunsEnabled", "Enable animated guns (Pistol, SMG, Shotgun, RK-62, RPG-7)", true, null, true);
+            gunsEnabled = Settings.AddCheckBox("gunsEnabled", "Enable animated guns & vape (Pistol, SMG, Shotgun, RK-62, RPG-7, Vape)", true, null, true);
             ModRuntime.UseGunsSetting(gunsEnabled);
             Settings.AddButton("Repair / restore RPG destruction & bullet holes", ModRuntime.RequestDestructionRepair, true);
-            Settings.AddText("Equip/holster: G | Cycle: Tab/Scroll | Slots: 5-9 | Fire: LMB | ADS: RMB | Reload: R (infinite reserve).", true);
+            Settings.AddText("Equip/holster: G | Cycle: Tab/Scroll | Slots: 5-9, 0:Vape | Fire/Hit: LMB | ADS: RMB | Reload/Pod: R.", true);
 
             Settings.AddHeader("Roaming MSC NPCs", false, true);
             roamingNpcsEnabled = Settings.AddCheckBox("roamingNpcsEnabled", "Spawn extra roaming native MSC NPCs across the map (shootable)", true, null, true);

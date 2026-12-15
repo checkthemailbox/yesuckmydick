@@ -7,9 +7,9 @@ namespace SummerSync.Core.Tests.Weapons
     public sealed class WeaponStateTests
     {
         [Fact]
-        public void CatalogHasAllFiveWeaponsWithPositiveMagazines()
+        public void CatalogHasAllSixWeaponsWithPositiveMagazines()
         {
-            Assert.Equal(5, WeaponCatalog.All.Length);
+            Assert.Equal(6, WeaponCatalog.All.Length);
             foreach (WeaponSpec spec in WeaponCatalog.All)
             {
                 Assert.True(spec.MagSize > 0);
@@ -81,9 +81,41 @@ namespace SummerSync.Core.Tests.Weapons
             Assert.Equal(0, loadout.LoadedAmmo);
 
             Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.Vape, loadout.Active);
+            Assert.True(loadout.Cycle(1));
             Assert.Equal(WeaponId.Pistol, loadout.Active);
             Assert.True(loadout.Cycle(-1));
+            Assert.Equal(WeaponId.Vape, loadout.Active);
+            Assert.True(loadout.Cycle(-1));
             Assert.Equal(WeaponId.Rpg, loadout.Active);
+        }
+
+        [Fact]
+        public void VapeWireRoundTripsInhalingAndPodJuice()
+        {
+            var loadout = new WeaponLoadout();
+            Assert.True(loadout.Select(WeaponId.Vape));
+            Assert.Equal(100, loadout.LoadedAmmo);
+            loadout.RecordVapePuff(12);
+            Assert.Equal(88, loadout.LoadedAmmo);
+            Assert.Equal(1, loadout.ShotSequence);
+
+            var src = new WeaponWireState
+            {
+                Weapon = WeaponId.Vape,
+                ShotSequence = 5,
+                Reloading = false,
+                Inhaling = true,
+                AimX = 0f,
+                AimY = 0.2f,
+                AimZ = 0.98f,
+            };
+
+            WeaponWireState dst;
+            Assert.True(WeaponWire.TryDecode(WeaponWire.Encode(src), out dst));
+            Assert.Equal(WeaponId.Vape, dst.Weapon);
+            Assert.True(dst.Inhaling);
+            Assert.False(dst.Reloading);
         }
 
         [Fact]

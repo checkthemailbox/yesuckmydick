@@ -19,7 +19,7 @@ namespace SummerSync.Unity.Weapons
         private const int MaxBulletHoles = 180;
         private const int MaxDebrisChunks = 90;
         private const int MaxCraters = 32;
-        private const int MaxPuffs = 120;
+        private const int MaxPuffs = 240;
 
         private readonly Queue<GameObject> bulletHoles = new Queue<GameObject>();
         private readonly Queue<GameObject> craters = new Queue<GameObject>();
@@ -47,6 +47,7 @@ namespace SummerSync.Unity.Weapons
         private Texture2D softCloudTex;
         private Texture2D sparkTex;
         private Texture2D bloodMistTex;
+        private Texture2D[] vapeSmokeTex;
         private Material bulletHoleMat;
         private Material craterPitMat;
         private Material craterRimMat;
@@ -74,8 +75,13 @@ namespace SummerSync.Unity.Weapons
             public Material Mat;
             public Color BaseColor;
             public Vector3 Velocity;
+            public Vector3 CurlAxis;
+            public float CurlAmp;
+            public float CurlFreq;
+            public float CurlPhase;
             public float Gravity;
             public float Drag;
+            public float FadeIn;
             public float Age;
             public float Life;
             public float StartScale;
@@ -151,7 +157,14 @@ namespace SummerSync.Unity.Weapons
 
                 float u = p.Age / p.Life;
                 p.Velocity.y -= p.Gravity * dt;
-                p.Go.transform.position += p.Velocity * dt;
+                Vector3 drift = Vector3.zero;
+                if (p.CurlAmp > 0.001f)
+                {
+                    float phase = p.Age * p.CurlFreq + p.CurlPhase;
+                    drift = p.CurlAxis * (Mathf.Sin(phase) * p.CurlAmp * (0.35f + 0.65f * u));
+                    drift.y += Mathf.Cos(phase * 0.73f) * p.CurlAmp * 0.25f;
+                }
+                p.Go.transform.position += (p.Velocity + drift) * dt;
                 p.Velocity *= Mathf.Exp(-dt * p.Drag);
 
                 float sc = Mathf.Lerp(p.StartScale, p.EndScale, Mathf.Sqrt(u));
@@ -165,9 +178,10 @@ namespace SummerSync.Unity.Weapons
 
                 if (p.Mat != null)
                 {
-                    float fade = (1f - u) * (1f - u);
+                    float fadeIn = p.FadeIn > 0.001f ? Mathf.Clamp01(p.Age / p.FadeIn) : 1f;
+                    float fadeOut = (1f - u) * (1f - u);
                     Color c = p.BaseColor;
-                    c.a *= fade;
+                    c.a *= fadeIn * fadeOut;
                     p.Mat.SetColor(p.ColorProp, c);
                 }
             }
@@ -280,6 +294,161 @@ namespace SummerSync.Unity.Weapons
                 new Color(0.72f, 0.71f, 0.69f, 0.42f),
                 false,
                 softCloudTex);
+        }
+
+        /// <summary>Delicate wispy vapor curling softly off the vape drip tip while inhaling.</summary>
+        public void SpawnVapeTipWisp(Vector3 tipPos)
+        {
+            EnsureAssets();
+            Texture2D tex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
+            Color vapor = SampleAmbientVaporColor(0.11f);
+            SpawnVapeBillboard(
+                tipPos + UnityEngine.Random.insideUnitSphere * 0.012f,
+                Vector3.up * UnityEngine.Random.Range(0.18f, 0.36f) + UnityEngine.Random.insideUnitSphere * 0.08f,
+                -0.08f,
+                1.6f,
+                0.035f,
+                0.24f,
+                UnityEngine.Random.Range(1.0f, 1.55f),
+                0.12f,
+                0.14f,
+                vapor,
+                tex);
+        }
+
+        /// <summary>
+        /// Emits layered, curling multi-octave fBM vapor clouds (inner dense core + outer wispy tendrils)
+        /// that stream smoothly out of the player's mouth, slow down in the air, curl with gentle
+        /// turbulence, rise buoyantly, and softly dissolve without any blocky edges.
+        /// </summary>
+        public void SpawnVapeExhaleStep(Vector3 mouthPos, Vector3 forward, Vector3 right, Vector3 up, float strength, float progress)
+        {
+            EnsureAssets();
+            float clampedStr = Mathf.Clamp(strength, 0.25f, 1.0f);
+            float jetScale = Mathf.Lerp(1.0f, 0.48f, progress);
+            float baseSpeed = Mathf.Lerp(1.85f, 3.35f, clampedStr) * jetScale;
+
+            // Layer 1: Inner creamy volumetric core puff
+            Texture2D coreTex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
+            Vector3 spread1 = right * UnityEngine.Random.Range(-0.18f, 0.18f)
+                + up * UnityEngine.Random.Range(-0.12f, 0.14f);
+            Vector3 vel1 = (forward + spread1).normalized * (baseSpeed * UnityEngine.Random.Range(0.85f, 1.15f))
+                + Vector3.up * UnityEngine.Random.Range(0.06f, 0.18f);
+            float coreAlpha = Mathf.Lerp(0.13f, 0.24f, clampedStr) * Mathf.Lerp(1.0f, 0.65f, progress);
+            SpawnVapeBillboard(
+                mouthPos + spread1 * 0.10f,
+                vel1,
+                -UnityEngine.Random.Range(0.08f, 0.18f),
+                UnityEngine.Random.Range(1.75f, 2.35f),
+                Mathf.Lerp(0.085f, 0.135f, clampedStr),
+                Mathf.Lerp(0.62f, 1.18f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.20f),
+                Mathf.Lerp(3.2f, 5.4f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.15f),
+                0.16f,
+                UnityEngine.Random.Range(0.18f, 0.36f),
+                SampleAmbientVaporColor(coreAlpha),
+                coreTex);
+
+            // Layer 2: Wider feathered wispy curling outer halo
+            Texture2D wispTex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
+            Vector3 spread2 = right * UnityEngine.Random.Range(-0.36f, 0.36f)
+                + up * UnityEngine.Random.Range(-0.22f, 0.28f);
+            Vector3 vel2 = (forward + spread2).normalized * (baseSpeed * UnityEngine.Random.Range(0.60f, 0.92f))
+                + Vector3.up * UnityEngine.Random.Range(0.12f, 0.28f);
+            float wispAlpha = Mathf.Lerp(0.08f, 0.16f, clampedStr) * Mathf.Lerp(1.0f, 0.55f, progress);
+            SpawnVapeBillboard(
+                mouthPos + spread2 * 0.16f,
+                vel2,
+                -UnityEngine.Random.Range(0.12f, 0.24f),
+                UnityEngine.Random.Range(1.45f, 2.05f),
+                Mathf.Lerp(0.12f, 0.19f, clampedStr),
+                Mathf.Lerp(0.88f, 1.55f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.22f),
+                Mathf.Lerp(3.8f, 6.2f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.18f),
+                0.20f,
+                UnityEngine.Random.Range(0.28f, 0.52f),
+                SampleAmbientVaporColor(wispAlpha),
+                wispTex);
+        }
+
+        private static Color SampleAmbientVaporColor(float alpha)
+        {
+            // Particles/Alpha Blended doubles RGB, so ~0.46..0.52 produces realistic natural white-silver vapor
+            // that adapts smoothly to MSC's daylight vs night ambient lighting.
+            Color amb = RenderSettings.ambientLight;
+            float lum = Mathf.Clamp(0.30f + (amb.r + amb.g + amb.b) * 0.22f, 0.26f, 0.54f);
+            return new Color(lum * 0.96f, lum * 0.99f, lum * 1.03f, alpha);
+        }
+
+        private void SpawnVapeBillboard(
+            Vector3 pos,
+            Vector3 vel,
+            float gravity,
+            float drag,
+            float startScale,
+            float endScale,
+            float life,
+            float fadeIn,
+            float curlAmp,
+            Color color,
+            Texture2D tex)
+        {
+            while (puffs.Count >= MaxPuffs)
+            {
+                if (puffs[0].Go != null) UnityEngine.Object.Destroy(puffs[0].Go);
+                if (puffs[0].Mat != null) UnityEngine.Object.Destroy(puffs[0].Mat);
+                puffs.RemoveAt(0);
+            }
+
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            go.name = "SSVapeSmoke";
+            Collider c = go.GetComponent<Collider>();
+            if (c != null) UnityEngine.Object.Destroy(c);
+
+            go.transform.position = pos;
+            go.transform.localScale = new Vector3(startScale, startScale, 1f);
+            Camera cam = Camera.main;
+            float roll = UnityEngine.Random.Range(0f, 360f);
+            if (cam != null)
+            {
+                go.transform.rotation = cam.transform.rotation * Quaternion.Euler(0f, 0f, roll);
+            }
+
+            var mat = new Material(alphaParticleShader);
+            mat.mainTexture = tex;
+            string prop = mat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
+            Color initColor = color;
+            initColor.a = 0f;
+            mat.SetColor(prop, initColor);
+
+            Renderer r = go.GetComponent<Renderer>();
+            if (r != null)
+            {
+                r.sharedMaterial = mat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+            }
+
+            float angle = UnityEngine.Random.Range(0f, 6.283185f);
+            puffs.Add(new BillboardPuff
+            {
+                Go = go,
+                Mat = mat,
+                BaseColor = color,
+                Velocity = vel,
+                CurlAxis = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)),
+                CurlAmp = curlAmp,
+                CurlFreq = UnityEngine.Random.Range(1.05f, 1.95f),
+                CurlPhase = UnityEngine.Random.Range(0f, 6.283185f),
+                Gravity = gravity,
+                Drag = drag,
+                FadeIn = fadeIn,
+                Age = 0f,
+                Life = life,
+                StartScale = startScale,
+                EndScale = endScale,
+                Roll = roll,
+                RollSpeed = UnityEngine.Random.Range(-24f, 24f),
+                ColorProp = prop,
+            });
         }
 
         public void HandleBulletImpact(RaycastHit hit, Vector3 shotDir, float damage, float impulse, float holeSize, bool applyDamage)
@@ -1085,6 +1254,12 @@ namespace SummerSync.Unity.Weapons
             softCloudTex = MakeSoftCloudTexture();
             sparkTex = MakeSparkStarTexture();
             bloodMistTex = MakeBloodMistTexture();
+            vapeSmokeTex = new[]
+            {
+                MakeVapeCloudTexture(101),
+                MakeVapeCloudTexture(307),
+                MakeVapeCloudTexture(733),
+            };
 
             Texture2D dirtTex = FindGameTexture("car_rust", "asphalt_detail", "charred_wood");
             dirtMat = new Material(MeshBundle.DiffuseShader);
@@ -1177,6 +1352,102 @@ namespace SummerSync.Unity.Weapons
             }
 
             return null;
+        }
+
+        private static Texture2D MakeVapeCloudTexture(int seed)
+        {
+            // 128x128 4-octave fractal Brownian motion (fBM) wispy cloud puff with smooth zero-edge envelope
+            // so vape clouds look genuinely organic and volumetric with ZERO blocky quad borders.
+            const int size = 128;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            var px = new Color32[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                float ny = (y / (float)(size - 1)) * 2f - 1f;
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = (x / (float)(size - 1)) * 2f - 1f;
+                    float r = Mathf.Sqrt(nx * nx + ny * ny);
+                    if (r >= 0.94f)
+                    {
+                        px[y * size + x] = new Color32(255, 255, 255, 0);
+                        continue;
+                    }
+
+                    // Smooth radial falloff reaching exact 0 well inside the quad edge.
+                    float edge = Mathf.Clamp01(1f - (r / 0.92f));
+                    float radial = edge * edge * (3f - 2f * edge);
+                    radial = Mathf.Pow(radial, 1.45f);
+
+                    // Domain-warped 4-octave smooth fBM noise for realistic curling vapor tendrils.
+                    float u = (x / (float)size) * 3.6f;
+                    float v = (y / (float)size) * 3.6f;
+                    float wx = ValueFbm(u + 1.7f, v + 9.2f, seed + 17) - 0.5f;
+                    float wy = ValueFbm(u + 8.3f, v + 2.8f, seed + 53) - 0.5f;
+                    float n = ValueFbm(u + wx * 0.85f, v + wy * 0.85f, seed);
+
+                    // Soft misty density with wispy variation near the rim and creamy core inside.
+                    float density = radial * Mathf.Lerp(0.35f, 1.0f, Mathf.SmoothStep(0.18f, 0.86f, n));
+                    // Subtle warm-to-cool internal shading across the cloud body for depth.
+                    byte shade = (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(218f, 255f, n * 0.65f + radial * 0.35f)), 200, 255);
+                    byte a = (byte)Mathf.Clamp(Mathf.RoundToInt(density * 255f), 0, 255);
+                    px[y * size + x] = new Color32(shade, shade, 255, a);
+                }
+            }
+
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        private static float ValueFbm(float x, float y, int seed)
+        {
+            float sum = 0f;
+            float amp = 0.52f;
+            float freq = 1.0f;
+            float norm = 0f;
+            for (int oct = 0; oct < 4; oct++)
+            {
+                sum += SmoothValueNoise(x * freq, y * freq, seed + oct * 97) * amp;
+                norm += amp;
+                freq *= 2.05f;
+                amp *= 0.48f;
+            }
+
+            return sum / norm;
+        }
+
+        private static float SmoothValueNoise(float x, float y, int seed)
+        {
+            int ix = Mathf.FloorToInt(x);
+            int iy = Mathf.FloorToInt(y);
+            float fx = x - ix;
+            float fy = y - iy;
+            float sx = fx * fx * (3f - 2f * fx);
+            float sy = fy * fy * (3f - 2f * fy);
+
+            float v00 = Hash2D(ix, iy, seed);
+            float v10 = Hash2D(ix + 1, iy, seed);
+            float v01 = Hash2D(ix, iy + 1, seed);
+            float v11 = Hash2D(ix + 1, iy + 1, seed);
+
+            float a = v00 + (v10 - v00) * sx;
+            float b = v01 + (v11 - v01) * sx;
+            return a + (b - a) * sy;
+        }
+
+        private static float Hash2D(int x, int y, int seed)
+        {
+            unchecked
+            {
+                uint h = (uint)(x * 374761393 + y * 668265263 + seed * 1442695041);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h ^= (h >> 16);
+                return (h & 0x00FFFFFFu) / 16777215f;
+            }
         }
 
         private static Texture2D MakeSoftCloudTexture()

@@ -51,6 +51,8 @@ namespace SummerSync.Unity.Weapons
             public Transform Trigger;
             public Vector3 TriggerRest;
             public Transform Muzzle;
+            public Transform VapeLed;
+            public Light VapeGlowLight;
             public GameObject FlashMesh;
             public Light FlashLight;
         }
@@ -232,9 +234,9 @@ namespace SummerSync.Unity.Weapons
             equipProgress = Mathf.MoveTowards(equipProgress, 1f, dt * 4.2f);
             float equipEase = 1f - Mathf.Pow(1f - equipProgress, 3f);
 
-            // ADS lerp (snappy 9.0/s iron-sight transition).
-            float targetAds = (aiming && !reloading && firstPerson) ? 1f : 0f;
-            adsBlend = Mathf.MoveTowards(adsBlend, targetAds, dt * 9.0f);
+            // ADS lerp (or smooth vape mouth-raise inhale transition).
+            float targetAds = (aiming && !reloading && (firstPerson || spec.IsVape)) ? 1f : 0f;
+            adsBlend = Mathf.MoveTowards(adsBlend, targetAds, dt * (spec.IsVape ? 6.5f : 9.0f));
 
             // Recoil spring recovery.
             float damp = Mathf.Exp(-dt * 14f);
@@ -258,10 +260,16 @@ namespace SummerSync.Unity.Weapons
             Vector3 adsPos = AdsOffset(spec.Id);
             Vector3 basePos = firstPerson
                 ? Vector3.Lerp(hipPos, adsPos, adsBlend)
-                : ThirdPersonOffset(spec.Id);
+                : (spec.IsVape
+                    ? Vector3.Lerp(ThirdPersonOffset(spec.Id), new Vector3(0.03f, -0.09f, 0.22f), adsBlend)
+                    : ThirdPersonOffset(spec.Id));
 
             Vector3 animPos = basePos;
             Vector3 animEuler = Vector3.zero;
+            if (spec.IsVape && firstPerson)
+            {
+                animEuler = Vector3.Lerp(new Vector3(10f, -18f, 8f), new Vector3(-16f, 10f, -12f), adsBlend);
+            }
 
             // Equip raise from lower-right.
             animPos.y -= (1f - equipEase) * 0.24f;
@@ -355,6 +363,12 @@ namespace SummerSync.Unity.Weapons
                     active.Magazine.localPosition = active.MagRest + new Vector3(0f, -0.22f * drop, -0.03f * drop);
                     active.Magazine.localRotation = Quaternion.Euler(14f * drop, 0f, 0f);
                 }
+                else if (reloading && spec.ReloadStyle == WeaponReloadStyle.VapePod)
+                {
+                    float lift = Mathf.Sin(reloadProgress * Mathf.PI);
+                    active.Magazine.localPosition = active.MagRest + new Vector3(0f, 0.055f * lift, 0f);
+                    active.Magazine.localRotation = Quaternion.Euler(0f, reloadProgress * 360f, 0f);
+                }
                 else
                 {
                     active.Magazine.localPosition = active.MagRest;
@@ -387,10 +401,30 @@ namespace SummerSync.Unity.Weapons
                 }
             }
 
-            // Trigger pull rotation.
+            // Trigger pull rotation (or vape fire button press inward!).
             if (active.Trigger != null)
             {
-                active.Trigger.localRotation = Quaternion.Euler(22f * triggerPull, 0f, 0f);
+                if (spec.IsVape)
+                {
+                    float press = aiming && !reloading ? 1f : 0f;
+                    active.Trigger.localPosition = active.TriggerRest + new Vector3(0f, 0f, 0.0028f * press);
+                }
+                else
+                {
+                    active.Trigger.localRotation = Quaternion.Euler(22f * triggerPull, 0f, 0f);
+                }
+            }
+
+            // Vape glowing LED / coil light pulse while inhaling!
+            if (spec.IsVape && active.VapeGlowLight != null)
+            {
+                bool puffing = aiming && !reloading;
+                active.VapeGlowLight.enabled = true;
+                float pulse = puffing ? (1.15f + 0.35f * Mathf.Sin(Time.time * 16f)) : 0.25f;
+                active.VapeGlowLight.intensity = pulse;
+                active.VapeGlowLight.color = puffing
+                    ? new Color(0.20f, 0.88f, 1.0f)
+                    : new Color(0.15f, 0.65f, 0.90f);
             }
 
             // Muzzle flash & dynamic point light.
@@ -451,6 +485,12 @@ namespace SummerSync.Unity.Weapons
                 euler.z -= 34f * env;
                 float pulse = Mathf.Sin(p * Mathf.PI * 6f);
                 pos.y += Mathf.Max(0f, pulse) * 0.014f;
+            }
+            else if (spec.ReloadStyle == WeaponReloadStyle.VapePod)
+            {
+                pos.y -= 0.03f * env;
+                euler.x += 22f * env;
+                euler.z += 20f * env;
             }
             else
             {
@@ -516,6 +556,26 @@ namespace SummerSync.Unity.Weapons
                 fallback.parent = holder.transform;
                 fallback.localPosition = new Vector3(0f, 0.05f, 0.45f);
                 vis.Muzzle = fallback;
+            }
+
+            if (parts.TryGetValue("led", out t))
+            {
+                vis.VapeLed = t;
+            }
+
+            if (spec.IsVape)
+            {
+                var glowGo = new GameObject("VapeGlow");
+                glowGo.transform.parent = vis.VapeLed != null ? vis.VapeLed : holder.transform;
+                glowGo.transform.localPosition = new Vector3(0f, 0.02f, -0.04f);
+                Light glow = glowGo.AddComponent<Light>();
+                glow.type = LightType.Point;
+                glow.color = new Color(0.20f, 0.85f, 1.0f);
+                glow.intensity = 0.25f;
+                glow.range = 0.75f;
+                glow.enabled = true;
+                vis.VapeGlowLight = glow;
+                return vis;
             }
 
             // Realistic soft additive starburst muzzle flash sprites (no opaque cubes/spheres!).
@@ -646,6 +706,7 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Shotgun: return new Vector3(0.20f, -0.18f, 0.54f);
                 case WeaponId.Rifle: return new Vector3(0.20f, -0.17f, 0.48f);
                 case WeaponId.Rpg: return new Vector3(0.23f, -0.17f, 0.36f);
+                case WeaponId.Vape: return new Vector3(0.17f, -0.135f, 0.29f);
                 default: return new Vector3(0.20f, -0.17f, 0.44f);
             }
         }
@@ -661,6 +722,7 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Shotgun: return new Vector3(0.000f, -0.105f, 0.56f);
                 case WeaponId.Rifle: return new Vector3(0.000f, -0.094f, 0.48f);
                 case WeaponId.Rpg: return new Vector3(0.044f, -0.108f, 0.26f);
+                case WeaponId.Vape: return new Vector3(0.025f, -0.068f, 0.175f);
                 default: return new Vector3(0.000f, -0.100f, 0.42f);
             }
         }
@@ -671,6 +733,7 @@ namespace SummerSync.Unity.Weapons
             {
                 case WeaponId.Pistol: return new Vector3(0.24f, -0.18f, 0.34f);
                 case WeaponId.Rpg: return new Vector3(0.28f, -0.05f, 0.18f);
+                case WeaponId.Vape: return new Vector3(0.19f, -0.16f, 0.25f);
                 default: return new Vector3(0.25f, -0.20f, 0.28f);
             }
         }

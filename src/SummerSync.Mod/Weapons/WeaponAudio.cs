@@ -27,6 +27,8 @@ namespace SummerSync.Unity.Weapons
         private static AudioClip shotgunReload;
         private static AudioClip rpgReload;
         private static AudioClip npcDeath;
+        private static AudioClip vapeInhale;
+        private static AudioClip vapeExhale;
 
         public static AudioClip ShotFor(WeaponId id)
         {
@@ -71,6 +73,16 @@ namespace SummerSync.Unity.Weapons
             get { EnsureLoaded(); return npcDeath; }
         }
 
+        public static AudioClip VapeInhale
+        {
+            get { EnsureLoaded(); return vapeInhale; }
+        }
+
+        public static AudioClip VapeExhale
+        {
+            get { EnsureLoaded(); return vapeExhale; }
+        }
+
         private static void EnsureLoaded()
         {
             if (pistolShot != null) return;
@@ -98,6 +110,10 @@ namespace SummerSync.Unity.Weapons
             rpgReload = LoadEmbeddedWav("SummerSync.sounds.gun_rpg_reload.wav", "ss_rpg_reload")
                 ?? pistolReload;
             npcDeath = LoadEmbeddedWav("SummerSync.sounds.npc_death_hi.wav", "ss_npc_death_hi")
+                ?? dryClick;
+            vapeInhale = LoadEmbeddedWav("SummerSync.sounds.vape_inhale.wav", "ss_vape_inhale")
+                ?? dryClick;
+            vapeExhale = LoadEmbeddedWav("SummerSync.sounds.vape_exhale.wav", "ss_vape_exhale")
                 ?? dryClick;
         }
 

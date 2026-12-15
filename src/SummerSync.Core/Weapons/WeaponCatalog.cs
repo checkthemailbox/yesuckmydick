@@ -8,6 +8,7 @@ namespace SummerSync.Core.Weapons
         Shotgun = 3,
         Rifle = 4,
         Rpg = 5,
+        Vape = 6,
     }
 
     public enum WeaponReloadStyle
@@ -15,6 +16,7 @@ namespace SummerSync.Core.Weapons
         Magazine = 0,
         PumpTube = 1,
         RpgTube = 2,
+        VapePod = 3,
     }
 
     public sealed class WeaponSpec
@@ -40,6 +42,7 @@ namespace SummerSync.Core.Weapons
         public WeaponReloadStyle ReloadStyle { get; private set; }
         public float EjectDelay { get; private set; }
         public bool RedShell { get; private set; }
+        public bool IsVape { get { return Id == WeaponId.Vape; } }
 
         public WeaponSpec(
             WeaponId id,
@@ -90,7 +93,7 @@ namespace SummerSync.Core.Weapons
 
     public static class WeaponCatalog
     {
-        public const int WeaponCount = 5;
+        public const int WeaponCount = 6;
 
         public static readonly WeaponSpec[] All =
         {
@@ -204,6 +207,28 @@ namespace SummerSync.Core.Weapons
                 WeaponReloadStyle.RpgTube,
                 0f,
                 false),
+            new WeaponSpec(
+                WeaponId.Vape,
+                "Sub-Ohm Box Vape",
+                "VAPE",
+                "SummerSync.models.gun_vape.ssmesh",
+                100,
+                0.25f,
+                1.40f,
+                true,
+                0,
+                0f,
+                0f,
+                0f,
+                0f,
+                0f,
+                false,
+                0f,
+                0f,
+                0f,
+                WeaponReloadStyle.VapePod,
+                0f,
+                false),
         };
 
         public static WeaponSpec Get(WeaponId id)
@@ -219,7 +244,7 @@ namespace SummerSync.Core.Weapons
 
         public static bool IsValid(WeaponId id)
         {
-            return id >= WeaponId.Pistol && id <= WeaponId.Rpg;
+            return id >= WeaponId.Pistol && id <= WeaponId.Vape;
         }
     }
 }
