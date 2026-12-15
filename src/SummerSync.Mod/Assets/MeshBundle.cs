@@ -24,6 +24,8 @@ namespace SummerSync.Unity.Assets
         Taillight = 12,
         RubberTire = 13,
         EmissiveFlash = 14,
+        Grille = 15,
+        WheelRim = 16,
     }
 
     internal sealed class SsmPartData
@@ -87,10 +89,13 @@ namespace SummerSync.Unity.Assets
             "dashboard_surface",
             "opaque_plastic",
             "headlight_glass",
+            "car_lights_tga",
             "glass",
             "asphalt_detail", "asphalt_detail_n",
             "grille",
             "metal_floor",
+            "tires_gobra", "tires_gobra_n", "tires_standard2",
+            "rims_ao", "rim",
         };
 
         private static readonly string[] WantedMaterials =
@@ -297,9 +302,10 @@ namespace SummerSync.Unity.Assets
                 case SsmMaterialKind.PaintUpper:
                 case SsmMaterialKind.PaintLower:
                 {
-                    // Use MSC's native CAR_PAINT_METALLIC / CAR_PAINT_REGULAR StandardSpecular shader
-                    // paired with MSC's native paint1 surface grain so it matches Satsuma & Ferndale!
-                    Texture2D paintTex = FindTexture("paint1", "paint2", "paint3") ?? fallbackGrain;
+                    // Use MSC's native CAR_PAINT_REGULAR / CAR_PAINT_METALLIC StandardSpecular shader
+                    // paired with MSC's native 1024x1024 'scratches' painted-metal texture so every
+                    // exterior panel visibly carries real weathered MSC car paint texture & reflections!
+                    Texture2D paintTex = FindTexture("scratches", "paint1", "paint2") ?? fallbackMetal;
                     Material template = FindMaterial("CAR_PAINT_REGULAR", "CAR_PAINT_METALLIC");
                     Material mat;
                     if (template != null)
@@ -307,19 +313,57 @@ namespace SummerSync.Unity.Assets
                         mat = new Material(template);
                         ClearDetailMaps(mat);
                         mat.mainTexture = paintTex;
-                        mat.mainTextureScale = new Vector2(2.5f, 2.5f);
+                        mat.mainTextureScale = new Vector2(1.15f, 1.15f);
                         mat.color = col;
-                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.32f, 0.33f, 0.35f, 1f));
-                        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.72f);
+                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.36f, 0.37f, 0.39f, 1f));
+                        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.68f);
                     }
                     else
                     {
                         mat = new Material(specularShader ?? diffuseShader);
                         mat.mainTexture = paintTex;
-                        mat.mainTextureScale = new Vector2(2.5f, 2.5f);
+                        mat.mainTextureScale = new Vector2(1.15f, 1.15f);
                         mat.color = col;
-                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.34f, 0.35f, 0.37f, 1f));
-                        if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.50f);
+                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.36f, 0.37f, 0.39f, 1f));
+                        if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.48f);
+                    }
+
+                    return mat;
+                }
+
+                case SsmMaterialKind.Grille:
+                {
+                    Texture2D grilleTex = FindTexture("grille", "metal_floor", "scratches") ?? fallbackMetal;
+                    var mat = new Material(diffuseShader);
+                    mat.mainTexture = grilleTex;
+                    mat.mainTextureScale = Vector2.one;
+                    mat.color = col;
+                    return mat;
+                }
+
+                case SsmMaterialKind.WheelRim:
+                {
+                    Texture2D rimTex = FindTexture("rims_ao", "rim", "scratches") ?? fallbackMetal;
+                    Material template = FindMaterial("RIM_PAINT_METALLIC", "RIM_PAINT_REGULAR", "CHROME");
+                    Material mat;
+                    if (template != null)
+                    {
+                        mat = new Material(template);
+                        ClearDetailMaps(mat);
+                        mat.mainTexture = rimTex;
+                        mat.mainTextureScale = Vector2.one;
+                        mat.color = col;
+                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.68f, 0.70f, 0.74f, 1f));
+                        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.76f);
+                    }
+                    else
+                    {
+                        mat = new Material(specularShader ?? diffuseShader);
+                        mat.mainTexture = rimTex;
+                        mat.mainTextureScale = Vector2.one;
+                        mat.color = col;
+                        if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.60f, 0.62f, 0.66f, 1f));
+                        if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.62f);
                     }
 
                     return mat;
@@ -372,23 +416,26 @@ namespace SummerSync.Unity.Assets
 
                 case SsmMaterialKind.Headlight:
                 {
-                    Texture2D lensTex = FindTexture("headlight_glass", "glass") ?? fallbackGrain;
+                    Texture2D lensTex = FindTexture("car_lights_tga", "headlight_glass", "glass") ?? fallbackGrain;
                     var mat = new Material(specularShader ?? diffuseShader);
                     mat.mainTexture = lensTex;
                     mat.mainTextureScale = Vector2.one;
                     mat.color = col;
                     if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.55f, 0.55f, 0.52f, 1f));
-                    if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.60f);
+                    if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.62f);
                     return mat;
                 }
 
                 case SsmMaterialKind.Taillight:
                 {
-                    Texture2D lensTex = FindTexture("headlight_glass", "glass") ?? fallbackGrain;
+                    Texture2D lensTex = FindTexture("car_lights_tga", "headlight_glass", "glass") ?? fallbackGrain;
                     var mat = new Material(specularShader ?? diffuseShader);
                     mat.mainTexture = lensTex;
                     mat.mainTextureScale = Vector2.one;
-                    mat.color = col;
+                    // car_lights_tga already has rich red taillight color; only tint red if falling back to headlight_glass.
+                    mat.color = lensTex.name.Equals("car_lights_tga", StringComparison.OrdinalIgnoreCase)
+                        ? new Color(0.95f, 0.92f, 0.92f, 1f)
+                        : new Color(0.78f, 0.12f, 0.10f, 1f);
                     if (mat.HasProperty("_SpecColor")) mat.SetColor("_SpecColor", new Color(0.45f, 0.16f, 0.14f, 1f));
                     if (mat.HasProperty("_Shininess")) mat.SetFloat("_Shininess", 0.55f);
                     return mat;
@@ -473,24 +520,21 @@ namespace SummerSync.Unity.Assets
 
                 case SsmMaterialKind.RubberTire:
                 {
-                    // Native MSC dark stippled rubber (dashboard_surface / leather + asphalt_detail_n).
-                    Texture2D tex = FindTexture("dashboard_surface", "leather", "asphalt_detail") ?? fallbackGrain;
-                    Texture2D bump = FindTexture("asphalt_detail_n", "leather_n");
+                    // Native MSC Gommer Gobra / Standard2 tire sidewall + tread texture + normal map!
+                    Texture2D tex = FindTexture("tires_gobra", "tires_standard2", "dashboard_surface", "leather") ?? fallbackGrain;
+                    Texture2D bump = FindTexture("tires_gobra_n", "asphalt_detail_n", "leather_n");
                     Material mat = (bump != null && bumpedDiffuseShader != null)
                         ? new Material(bumpedDiffuseShader)
                         : new Material(diffuseShader);
                     mat.mainTexture = tex;
-                    mat.mainTextureScale = new Vector2(2.5f, 2.5f);
+                    mat.mainTextureScale = Vector2.one;
                     if (bump != null && mat.HasProperty("_BumpMap"))
                     {
                         mat.SetTexture("_BumpMap", bump);
-                        mat.SetTextureScale("_BumpMap", new Vector2(2.5f, 2.5f));
+                        mat.SetTextureScale("_BumpMap", Vector2.one);
                     }
 
-                    // dashboard_surface is already dark charcoal, so keep tint bright enough not to crush to pure black.
-                    mat.color = tex.name.Equals("dashboard_surface", StringComparison.OrdinalIgnoreCase)
-                        ? new Color(0.88f, 0.88f, 0.90f, 1f)
-                        : new Color(0.32f, 0.32f, 0.34f, 1f);
+                    mat.color = new Color(0.92f, 0.92f, 0.92f, 1f);
                     return mat;
                 }
 
