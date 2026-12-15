@@ -3115,6 +3115,7 @@ namespace SummerSync.Unity
         // Steam can still deliver a goodbye and leave the lobby.
         private void OnLevelWasLoaded(int level)
         {
+            Assets.MeshBundle.RefreshGameTextures();
             Ui.Ui.LevelLoaded();
             players.OnLevelLoaded(Application.loadedLevelName);
             HostWorld.OnLevelLoaded(Application.loadedLevelName);

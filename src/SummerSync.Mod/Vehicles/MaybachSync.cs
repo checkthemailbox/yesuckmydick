@@ -36,18 +36,18 @@ namespace SummerSync.Unity.Vehicles
 
         private static readonly Color32[] UpperPaints =
         {
-            new Color32(28, 30, 36, 255),   // Obsidian / Silver
-            new Color32(52, 34, 24, 255),   // Champagne Gold / Espresso
-            new Color32(82, 16, 28, 255),   // Deep Burgundy / Pearl
-            new Color32(18, 19, 22, 255),   // Midnight Black
+            new Color32(34, 36, 42, 255),   // Obsidian / Silver
+            new Color32(62, 40, 28, 255),   // Champagne Gold / Espresso
+            new Color32(94, 20, 32, 255),   // Deep Burgundy / Pearl
+            new Color32(22, 24, 28, 255),   // Midnight Black
         };
 
         private static readonly Color32[] LowerPaints =
         {
-            new Color32(158, 163, 170, 255), // Obsidian / Silver
-            new Color32(194, 172, 126, 255), // Champagne Gold / Espresso
-            new Color32(218, 214, 206, 255), // Deep Burgundy / Pearl
-            new Color32(24, 25, 29, 255),    // Midnight Black
+            new Color32(174, 176, 178, 255), // Obsidian / Silver
+            new Color32(198, 176, 132, 255), // Champagne Gold / Espresso
+            new Color32(220, 214, 202, 255), // Deep Burgundy / Pearl
+            new Color32(28, 30, 34, 255),    // Midnight Black
         };
 
         private readonly Logger log;
@@ -345,9 +345,10 @@ namespace SummerSync.Unity.Vehicles
             upperPaintMat = GetPartMaterial(bodyParts, "body_upper");
             lowerPaintMat = GetPartMaterial(bodyParts, "body_lower");
 
-            // Mount custom wood-and-leather Maybach steering wheel onto Ferndale's rotating steering pivot.
+            // Mount custom MSC wood-and-leather Maybach steering wheel onto Ferndale's rotating steering pivot.
             SsmPartData steerPart = asset.FindPart("steering");
-            Transform steerPivot = root.Find("LOD/Dashboard/Steering");
+            Transform steerPivot = root.Find("LOD/Dashboard/Steering/MuscleSteeringPivot")
+                ?? root.Find("LOD/Dashboard/Steering");
             if (steerPart != null && steerPivot != null)
             {
                 Renderer[] oldSteer = steerPivot.GetComponentsInChildren<Renderer>(true);
@@ -360,6 +361,18 @@ namespace SummerSync.Unity.Vehicles
                 wheelGo.name = "MaybachSteeringWheel";
                 wheelGo.transform.localPosition = Vector3.zero;
                 wheelGo.transform.localRotation = Quaternion.identity;
+            }
+
+            // Ensure MSC's real working car radio & interior stay visible and active inside the Maybach cabin!
+            Transform radioPivot = root.Find("RadioPivot");
+            if (radioPivot != null)
+            {
+                radioPivot.gameObject.SetActive(true);
+                Renderer[] radioRenderers = radioPivot.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < radioRenderers.Length; i++)
+                {
+                    radioRenderers[i].enabled = true;
+                }
             }
 
             // Mount 4 rotating/steering Maybach monoblock alloy wheels onto Ferndale's Tire transforms.
@@ -398,10 +411,15 @@ namespace SummerSync.Unity.Vehicles
 
         private static void HideFerndaleRenderers(Transform root)
         {
-            string[] hideBranches = { "MESH", "DriverDoors", "Bootlid", "Windshield", "Exhaust" };
-            for (int b = 0; b < hideBranches.Length; b++)
+            // Hide ONLY Ferndale's exterior shell (body, bootlid, windshield, exhaust).
+            // KEEP RadioPivot (working MSC car radio), LOD/MESH/muscle_interior (seats/carpet/headliner),
+            // LOD/MESH/muscle_dashboard, LOD/MESH/muscle_gauges, LOD/MESH/muscle_mirror_rear,
+            // LOD/Dashboard (gauges, needles, knobs, ignition, shifter, levers, pedals),
+            // LOD/Seatbelts, LOD/InteriorLight, and DriverDoors interior door panels!
+            string[] hideWholeBranches = { "MESH", "Bootlid", "Windshield", "Exhaust" };
+            for (int b = 0; b < hideWholeBranches.Length; b++)
             {
-                Transform branch = root.Find(hideBranches[b]);
+                Transform branch = root.Find(hideWholeBranches[b]);
                 if (branch == null) continue;
                 Renderer[] renderers = branch.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < renderers.Length; i++)
@@ -410,22 +428,18 @@ namespace SummerSync.Unity.Vehicles
                 }
             }
 
-            // Inside LOD, hide body/interior/seat/dash trim renderers while preserving knobs/gauges/lights.
-            Transform lod = root.Find("LOD");
-            if (lod != null)
+            // On DriverDoors, hide outer Ferndale door metal/mirrors/glass but KEEP interior door panels ("panel", "panel 1").
+            Transform doors = root.Find("DriverDoors");
+            if (doors != null)
             {
-                Renderer[] lodRenderers = lod.GetComponentsInChildren<Renderer>(true);
-                for (int i = 0; i < lodRenderers.Length; i++)
+                Renderer[] doorRenderers = doors.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < doorRenderers.Length; i++)
                 {
-                    Renderer r = lodRenderers[i];
+                    Renderer r = doorRenderers[i];
                     if (r == null) continue;
-                    string path = RelativePath(lod, r.transform);
-                    if (path.IndexOf("Knobs", StringComparison.OrdinalIgnoreCase) >= 0
-                        || path.IndexOf("Meters", StringComparison.OrdinalIgnoreCase) >= 0
-                        || path.IndexOf("Light", StringComparison.OrdinalIgnoreCase) >= 0
-                        || path.IndexOf("Electricity", StringComparison.OrdinalIgnoreCase) >= 0
-                        || path.IndexOf("ParkingBrake", StringComparison.OrdinalIgnoreCase) >= 0
-                        || path.IndexOf("TurnSignals", StringComparison.OrdinalIgnoreCase) >= 0)
+                    string n = r.transform.name;
+                    if (n.Equals("panel", StringComparison.OrdinalIgnoreCase)
+                        || n.Equals("panel 1", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -433,19 +447,56 @@ namespace SummerSync.Unity.Vehicles
                     r.enabled = false;
                 }
             }
-        }
 
-        private static string RelativePath(Transform ancestor, Transform child)
-        {
-            string path = child.name;
-            Transform cur = child.parent;
-            while (cur != null && cur != ancestor)
+            // Inside LOD/MESH, hide ONLY the exterior chassis/window meshes; keep muscle_interior,
+            // muscle_dashboard, muscle_gauges, muscle_mirror_rear, and linelocklight visible!
+            Transform lodMesh = root.Find("LOD/MESH");
+            if (lodMesh != null)
             {
-                path = cur.name + "/" + path;
-                cur = cur.parent;
+                string[] hideLodMeshes =
+                {
+                    "muscle_chassis", "muscle_chassis 1", "muscle_windows",
+                    "windshield", "glass_sides", "glass_rear",
+                };
+                for (int i = 0; i < lodMesh.childCount; i++)
+                {
+                    Transform child = lodMesh.GetChild(i);
+                    if (Array.IndexOf(hideLodMeshes, child.name) < 0)
+                    {
+                        continue;
+                    }
+
+                    Renderer[] rs = child.GetComponentsInChildren<Renderer>(true);
+                    for (int j = 0; j < rs.Length; j++)
+                    {
+                        rs[j].enabled = false;
+                    }
+                }
             }
 
-            return path;
+            // Hide Ferndale's exterior lamps, plates, fuel hatch, and tax sticker under LOD
+            // (leaving Dashboard, RadioPivot, Seatbelts, InteriorLight, and Wipers completely intact).
+            Transform lod = root.Find("LOD");
+            if (lod != null)
+            {
+                for (int i = 0; i < lod.childCount; i++)
+                {
+                    Transform child = lod.GetChild(i);
+                    string n = child.name;
+                    if (n.Equals("Headlight", StringComparison.OrdinalIgnoreCase)
+                        || n.Equals("RegPlateGen", StringComparison.OrdinalIgnoreCase)
+                        || n.Equals("TaxStickerFerndale", StringComparison.OrdinalIgnoreCase)
+                        || n.Equals("generalPivot", StringComparison.OrdinalIgnoreCase)
+                        || n.Equals("FuelFiller 1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Renderer[] rs = child.GetComponentsInChildren<Renderer>(true);
+                        for (int j = 0; j < rs.Length; j++)
+                        {
+                            rs[j].enabled = false;
+                        }
+                    }
+                }
+            }
         }
 
         private static void TuneMaybachPerformance(GameObject car)
