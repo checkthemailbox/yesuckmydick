@@ -742,10 +742,7 @@ namespace SummerSync.Unity.Weapons
                 flameFiring = false;
                 StopLoopAudio();
             }
-            if (physGrabbedRb != null)
-            {
-                ReleasePhysGun(false);
-            }
+            ReleasePhysGun(false);
         }
 
         private void StartLoopAudio(AudioClip clip, float volume)
@@ -864,7 +861,7 @@ namespace SummerSync.Unity.Weapons
                 }
                 else
                 {
-                    HidePhysBeam();
+                    ReleasePhysGun(false);
                 }
                 return;
             }
