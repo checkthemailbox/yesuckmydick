@@ -248,7 +248,8 @@ namespace SummerSync.Unity.Objects
             GameObject grabbed = null;
             Rigidbody heldRb = rbField == null ? null : rbField.GetValue(grabMod) as Rigidbody;
 
-            for (int i = 0; i < goFields.Length; i++)
+            int primaryCount = goFields.Length < 2 ? goFields.Length : 2;
+            for (int i = 0; i < primaryCount; i++)
             {
                 GameObject go = goFields[i].GetValue(grabMod) as GameObject;
                 if (go == null)
@@ -281,6 +282,19 @@ namespace SummerSync.Unity.Objects
                         lastHoveredRb = go.GetComponent<Rigidbody>();
                         lastHoveredHash = hash;
                         lastHoveredLocked = lastHoveredRb != null && lastHoveredRb.isKinematic && !lastHoveredRb.useGravity;
+                    }
+                }
+            }
+
+            if (grabbed == null && heldRb != null)
+            {
+                for (int i = 2; i < goFields.Length; i++)
+                {
+                    GameObject go = goFields[i].GetValue(grabMod) as GameObject;
+                    if (go != null && go != player.gameObject && !IsPlayerRigPart(go) && go.transform.IsChildOf(player) && go.GetComponent<Rigidbody>() == heldRb)
+                    {
+                        grabbed = go;
+                        break;
                     }
                 }
             }
@@ -367,7 +381,12 @@ namespace SummerSync.Unity.Objects
 
         private void OnLocalGrabStart(Transform savedParent, double now, bool connected)
         {
-            Transform originalParent = savedParent != null && !savedParent.IsChildOf(player) ? savedParent : null;
+            Transform originalParent = savedParent != null
+                && savedParent != activeGrab.transform
+                && !savedParent.IsChildOf(activeGrab.transform)
+                && !savedParent.IsChildOf(player)
+                ? savedParent
+                : null;
             activeGrabHash = EnsureHash(activeGrab.transform, originalParent);
 
             Rigidbody rb = activeGrabRb;
@@ -936,7 +955,7 @@ namespace SummerSync.Unity.Objects
             Transform currentNode = node;
             Transform parent = originalParent != null ? originalParent : node.parent;
             bool first = true;
-            while (currentNode != null)
+            while (currentNode != null && segments.Count < 128)
             {
                 if (player != null && currentNode == player)
                 {
