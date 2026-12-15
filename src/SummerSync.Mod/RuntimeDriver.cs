@@ -155,6 +155,7 @@ namespace SummerSync.Unity
         private bool dentsFailed;
         private LookSync looks;
         private OutfitSync outfits;
+        private PeeSync pee;
         private LookCapture lookCapture;
         private MenuLobby lobby;
         private bool lobbyFailed;
@@ -1081,11 +1082,13 @@ namespace SummerSync.Unity
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits.HideOthers = ModRuntime.HideOthersShirts;
+            pee = new PeeSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             picker = new CharacterPicker(ModRuntime.Log, looks, outfits);
             chat = new ChatBox(ModRuntime.Log, ModRuntime.Network.Manager);
             ChatBox.ReportCommand = text => Report(text);
             players.Looks = looks;
             players.Outfits = outfits;
+            players.Pee = pee;
             lookCapture = new LookCapture(ModRuntime.Log, ModRuntime.Network.Manager);
             lobby = new MenuLobby(ModRuntime.Log, ModRuntime.Network.Manager, looks);
             lobby.Outfits = outfits;
@@ -1800,6 +1803,7 @@ namespace SummerSync.Unity
                     looks.LateUpdate(localPlayer, HostWorld.InMenu);
                     outfits.HideOthers = ModRuntime.HideOthersShirts;
                     outfits.LateUpdate(HostWorld.InMenu, localPlayer != null);
+                    pee.LateUpdate(localPlayer != null);
 
                     // The first time in a world with others, the window opens by itself for whoever never chose.
                     bool together = localPlayer != null && ModRuntime.Network.Manager.Session != null && ModRuntime.Network.Manager.Session.State == Core.Net.SessionState.Connected;
@@ -3074,6 +3078,7 @@ namespace SummerSync.Unity
         {
             ChatInput.RadioHolding = false;
             if (radio != null) radio.Release();
+            if (pee != null) pee.Dispose();
             ReleaseOptimizer();
             if (report != null)
             {

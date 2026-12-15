@@ -6,6 +6,7 @@ using MSCLoader;
 using SummerSync.Core;
 using SummerSync.Core.Diagnostics;
 using SummerSync.Core.Logging;
+using SummerSync.Core.Players;
 using SummerSync.Unity.Net;
 using UnityEngine;
 
@@ -37,6 +38,12 @@ namespace SummerSync.Unity
         private SettingsCheckBox importMusic;
         private SettingsCheckBox customRadio;
         private SettingsCheckBox openConsole;
+        private SettingsSlider peeLength;
+        private SettingsSlider peeThickness;
+        private SettingsColorPicker peeColor;
+        private SettingsCheckBox peeRgb;
+        private SettingsDropDownList peeShape;
+        private SettingsTextBox peeCustomImage;
         private SettingsKeybind toggleOverlay;
         private bool started;
 
@@ -93,6 +100,16 @@ namespace SummerSync.Unity
                 false,
                 null,
                 true));
+            Settings.AddHeader("Pee customization", false, true);
+            peeLength = Settings.AddSlider("peeLength", "Pee length (x)", PeeStyle.MinScale, PeeStyle.MaxScale, 1f, null, 2, true);
+            peeThickness = Settings.AddSlider("peeThickness", "Pee thickness (x)", PeeStyle.MinScale, PeeStyle.MaxScale, 1f, null, 2, true);
+            peeColor = Settings.AddColorPickerRGB("peeColor", "Pee color", new Color32(217, 8, 8, 255), null, true);
+            peeRgb = Settings.AddCheckBox("peeRgb", "RGB rainbow pee", false, null, true);
+            peeShape = Settings.AddDropDownList("peeShape", "Pee shape", PeeStyle.ShapeNames, 0, null, true);
+            peeCustomImage = Settings.AddTextBox("peeCustomImage", "Custom pee image (file in PeeImages or full path)", string.Empty, "Leave blank for first image in PeeImages", true);
+            Settings.AddButton("Apply / reload custom pee image", ModRuntime.RequestPeeImageReload, true);
+            Settings.AddText("Put PNG or JPG files in Mods/Config/Mod Settings/SummerSync/PeeImages. Custom pee settings and images sync to other players.", true);
+            ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage);
             toggleOverlay = Keybind.Add("toggleOverlay", Edition.Developer ? "Toggle debug overlay" : "Toggle connection info", KeyCode.F8);
             MigrateSavedChatKeybind();
             ModRuntime.ChatKey = Keybind.Add("chat", "Chat: write a line (Enter sends, Esc closes)", Players.ChatBox.DefaultKey);

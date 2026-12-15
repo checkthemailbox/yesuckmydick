@@ -72,6 +72,9 @@ namespace SummerSync.Unity.Players
         /// <summary>What each player wears over their person; null to show only the person.</summary>
         public OutfitSync Outfits { get; set; }
 
+        /// <summary>Each player's pee customization and synced custom pee textures.</summary>
+        public PeeSync Pee { get; set; }
+
         /// <summary>The NPCs a player can ride (the bus). Set by the driver; without it a rider is shown nowhere.</summary>
         public World.NpcSync Npcs { get; set; }
 
@@ -249,6 +252,12 @@ namespace SummerSync.Unity.Players
                     {
                         log.Info(LogCategory.Player, "Player " + remote.Id + "'s drawn shirt is not shown on their person: " + problem + ".");
                     }
+                }
+                if (Pee != null)
+                {
+                    byte whose = echo && manager.Session != null ? manager.Session.LocalPlayerId : remote.Id;
+                    PeeStyle peeStyle = Pee.StyleOf(whose);
+                    avatar.SetPeeStyle(peeStyle, Pee.TextureFor(peeStyle), Pee.RainbowHue);
                 }
                 // In a vehicle the view is told relative to it: what the world adds is where the vehicle faces.
                 float seatYaw = shown.Parent != 0 ? Mathf.Repeat(shown.Yaw - viewInVehicle, 360f) : float.NaN;

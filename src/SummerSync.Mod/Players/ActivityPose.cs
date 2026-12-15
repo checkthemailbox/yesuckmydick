@@ -73,6 +73,11 @@ namespace SummerSync.Unity.Players
         private Vector3 cigaretteTip;
         private ParticleEmitter breath;
         private ParticleEmitter stream;
+        private PeeStyle peeStyle = PeeStyle.DefaultStyle;
+        private Texture2D peeTexture;
+        private float peeHue;
+        private PeeStyle appliedPeeStyle;
+        private Texture2D appliedPeeTexture;
         private AudioSource sound;
         private byte lastSmoke;
         private float breathLeft;
@@ -519,6 +524,13 @@ namespace SummerSync.Unity.Players
             breath.emit = breathing;
         }
 
+        public void SetPeeStyle(PeeStyle style, Texture2D texture, float rainbowHue)
+        {
+            peeStyle = style;
+            peeTexture = texture;
+            peeHue = rainbowHue;
+        }
+
         private void Stream(bool on, Vector3 from, Quaternion look)
         {
             if (stream == null)
@@ -535,7 +547,9 @@ namespace SummerSync.Unity.Players
                 }
 
                 stream = Copy(actions.Stream.transform, "Stream").GetComponent<ParticleEmitter>();
-                PlayerActions.TintPeeRed(stream);
+                PlayerActions.ApplyPeeStyle(stream, actions, peeStyle, peeTexture, peeHue);
+                appliedPeeStyle = peeStyle;
+                appliedPeeTexture = peeTexture;
                 if (actions.PeeSound != null)
                 {
                     sound = Copy(actions.PeeSound.transform, "Pee sound").GetComponent<AudioSource>();
@@ -549,6 +563,13 @@ namespace SummerSync.Unity.Players
             if (on)
             {
                 PlayerActions actions = PlayerActions.Current;
+                if (peeStyle != appliedPeeStyle || peeTexture != appliedPeeTexture || peeStyle.Rainbow)
+                {
+                    PlayerActions.ApplyPeeStyle(stream, actions, peeStyle, peeTexture, peeHue);
+                    appliedPeeStyle = peeStyle;
+                    appliedPeeTexture = peeTexture;
+                }
+
                 stream.transform.position = from;
                 stream.transform.rotation = look * (actions == null ? Quaternion.identity : actions.StreamTurn);
                 stream.minEmission = StreamRate;

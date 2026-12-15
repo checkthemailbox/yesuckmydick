@@ -137,6 +137,89 @@ namespace SummerSync.Unity
             hideShirtsSetting = setting;
         }
 
+        private static SettingsSlider peeLength;
+        private static SettingsSlider peeThickness;
+        private static SettingsColorPicker peeColor;
+        private static SettingsCheckBox peeRgb;
+        private static SettingsDropDownList peeShape;
+        private static SettingsTextBox peeCustomImage;
+
+        /// <summary>Raised when the user presses the custom pee image reload button in mod settings.</summary>
+        public static event Action PeeImageReloadRequested;
+
+        public static void RequestPeeImageReload()
+        {
+            Action handler = PeeImageReloadRequested;
+            if (handler != null)
+            {
+                handler();
+            }
+        }
+
+        public static void UsePeeSettings(
+            SettingsSlider length,
+            SettingsSlider thickness,
+            SettingsColorPicker color,
+            SettingsCheckBox rgb,
+            SettingsDropDownList shape,
+            SettingsTextBox customImage)
+        {
+            peeLength = length;
+            peeThickness = thickness;
+            peeColor = color;
+            peeRgb = rgb;
+            peeShape = shape;
+            peeCustomImage = customImage;
+        }
+
+        public static Core.Players.PeeStyle ReadLocalPeeSettings(out string imagePath)
+        {
+            Core.Players.PeeStyle style = Core.Players.PeeStyle.DefaultStyle;
+            if (peeLength != null)
+            {
+                style.Length = Core.Players.PeeStyle.ClampScale(peeLength.GetValue());
+            }
+
+            if (peeThickness != null)
+            {
+                style.Thickness = Core.Players.PeeStyle.ClampScale(peeThickness.GetValue());
+            }
+
+            if (peeColor != null)
+            {
+                try
+                {
+                    Color32 color = peeColor.GetValue();
+                    style.R = color.r;
+                    style.G = color.g;
+                    style.B = color.b;
+                }
+                catch (Exception)
+                {
+                    style.R = Core.Players.PeeStyle.DefaultStyle.R;
+                    style.G = Core.Players.PeeStyle.DefaultStyle.G;
+                    style.B = Core.Players.PeeStyle.DefaultStyle.B;
+                }
+            }
+
+            if (peeRgb != null)
+            {
+                style.Rainbow = peeRgb.GetValue();
+            }
+
+            if (peeShape != null)
+            {
+                int selected = peeShape.GetSelectedItemIndex();
+                if (selected >= 0 && selected <= (int)Core.Players.PeeShape.CustomImage)
+                {
+                    style.Shape = (Core.Players.PeeShape)selected;
+                }
+            }
+
+            imagePath = peeCustomImage == null ? string.Empty : (peeCustomImage.GetValue() ?? string.Empty).Trim();
+            return style;
+        }
+
         /// <summary>The key that opens the chat, as the player set it in the mod's keys; null before the settings exist.</summary>
         public static SettingsKeybind ChatKey { get; set; }
 

@@ -230,6 +230,14 @@ namespace SummerSync.Unity.Players
             return problem;
         }
 
+        public void SetPeeStyle(PeeStyle style, Texture2D texture, float rainbowHue)
+        {
+            if (model != null && model.IsAlive)
+            {
+                model.SetPeeStyle(style, texture, rainbowHue);
+            }
+        }
+
         private void Undress()
         {
             if (dressed != null)

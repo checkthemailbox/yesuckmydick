@@ -27,6 +27,15 @@ with FFmpeg and ffprobe installed, then run `python3 tools/radio_manifest.py
 GAME_DIR/LakeSyncRadio` before rebuilding. Use a new music commit and matching
 URL for new tracks. Everyone needs the same manifest and exact encoded files.
 
+## Pee customization
+
+In MSCLoader's SummerSync mod settings you can adjust pee **length**,
+**thickness**, **color**, **RGB rainbow mode**, and **shape** (`Default`,
+`Circle`, `Square`, or `Custom image`). To use a custom image, drop a PNG or
+JPG file into `Mods/Config/Mod Settings/SummerSync/PeeImages` (or enter its
+filename or full path in the setting) and click **Apply / reload custom pee
+image**. All pee settings and custom images sync to other players automatically.
+
 ## Multiplayer chat
 
 Press **T** after hosting or joining a session. Type a line, press **Enter** to

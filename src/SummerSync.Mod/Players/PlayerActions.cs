@@ -54,6 +54,7 @@ namespace SummerSync.Unity.Players
         private const string ShortDrinkClip = "drink_rotate_short";
         private static readonly string[] ShortDrinks = { "ShotGlass", "MilkGlass", "Coffee", "CoffeeGranny" };
         private const float SampleStep = 0.05f;
+        private static readonly float[] DefaultAlphas = { 1f, 1f, 0.5f, 0.25f, 0f };
 
         // The states of "Start" with the cigarette at the lips, and with the smoke going out.
         private static readonly string[] Drawing = { "Anim 2", "Explosion?", "Gasoline nozzle", "Inhale" };
@@ -100,6 +101,7 @@ namespace SummerSync.Unity.Players
             stream = streamAt == null ? null : streamAt.gameObject;
             Transform emitter = camera == null ? null : camera.Find(StreamEmitterPath);
             Stream = emitter == null ? null : emitter.GetComponent<ParticleEmitter>();
+            CaptureStreamDefaults(Stream);
             TintPeeRed(Stream);
             StreamTurn = emitter == null ? Quaternion.identity : Quaternion.Inverse(camera.rotation) * emitter.rotation;
             Transform sound = player.Find(PeeSoundPath);
@@ -137,6 +139,26 @@ namespace SummerSync.Unity.Players
 
         public AudioSource PeeSound { get; private set; }
 
+        public float BaseMinEnergy { get; private set; }
+
+        public float BaseMaxEnergy { get; private set; }
+
+        public float BaseMinSize { get; private set; }
+
+        public float BaseMaxSize { get; private set; }
+
+        public Vector3 BaseLocalVelocity { get; private set; }
+
+        public Vector3 BaseWorldVelocity { get; private set; }
+
+        public float BaseMaxParticleSize { get; private set; }
+
+        public Texture BaseTexture { get; private set; }
+
+        public float BaseTintAlpha { get; private set; }
+
+        public float[] BaseAlphas { get; private set; }
+
         /// <summary>The hand that shows the middle finger, to be copied; null if the game has none.</summary>
         public Transform FingerHand { get; private set; }
 
@@ -149,12 +171,118 @@ namespace SummerSync.Unity.Players
             get { return drinkHand != null || smoking != null || stream != null; }
         }
 
+        private void CaptureStreamDefaults(ParticleEmitter emitter)
+        {
+            BaseMinEnergy = 2f;
+            BaseMaxEnergy = 2f;
+            BaseMinSize = 0.015f;
+            BaseMaxSize = 0.015f;
+            BaseLocalVelocity = new Vector3(0f, -8f, 0f);
+            BaseWorldVelocity = Vector3.zero;
+            BaseMaxParticleSize = 0.3f;
+            BaseTintAlpha = 0.318f;
+            BaseAlphas = DefaultAlphas;
+            if (emitter == null)
+            {
+                return;
+            }
+
+            if (emitter.minEnergy > 0f) BaseMinEnergy = emitter.minEnergy;
+            if (emitter.maxEnergy > 0f) BaseMaxEnergy = emitter.maxEnergy;
+            if (emitter.minSize > 0f) BaseMinSize = emitter.minSize;
+            if (emitter.maxSize > 0f) BaseMaxSize = emitter.maxSize;
+            if (emitter.localVelocity.sqrMagnitude > 0.0001f) BaseLocalVelocity = emitter.localVelocity;
+            BaseWorldVelocity = emitter.worldVelocity;
+
+            ParticleAnimator animator = emitter.GetComponent<ParticleAnimator>();
+            if (animator != null && animator.colorAnimation != null && animator.colorAnimation.Length > 0)
+            {
+                Color[] colors = animator.colorAnimation;
+                var alphas = new float[colors.Length];
+                for (int i = 0; i < colors.Length; i++)
+                {
+                    alphas[i] = colors[i].a;
+                }
+
+                BaseAlphas = alphas;
+            }
+
+            ParticleRenderer pr = emitter.GetComponent<ParticleRenderer>();
+            if (pr != null)
+            {
+                if (pr.maxParticleSize > 0f) BaseMaxParticleSize = pr.maxParticleSize;
+                Material shared = pr.sharedMaterial;
+                if (shared != null)
+                {
+                    BaseTexture = shared.mainTexture;
+                    if (shared.HasProperty("_TintColor"))
+                    {
+                        BaseTintAlpha = shared.GetColor("_TintColor").a;
+                    }
+                    else if (shared.HasProperty("_Color"))
+                    {
+                        BaseTintAlpha = shared.color.a;
+                    }
+                }
+            }
+        }
+
         /// <summary>Tints a pee particle emitter bright crimson red while preserving original fade alpha.</summary>
         internal static void TintPeeRed(ParticleEmitter emitter)
+        {
+            ApplyPeeStyle(emitter, current, PeeStyle.DefaultStyle, null, 0f);
+        }
+
+        /// <summary>Applies length, thickness, color/RGB, and shape/custom texture to a pee particle emitter without changing emission rate.</summary>
+        internal static void ApplyPeeStyle(ParticleEmitter emitter, PlayerActions actions, PeeStyle style, Texture2D shapeTexture, float rainbowHue)
         {
             if (emitter == null)
             {
                 return;
+            }
+
+            float baseMinEnergy = actions != null && actions.BaseMinEnergy > 0f ? actions.BaseMinEnergy : 2f;
+            float baseMaxEnergy = actions != null && actions.BaseMaxEnergy > 0f ? actions.BaseMaxEnergy : 2f;
+            float baseMinSize = actions != null && actions.BaseMinSize > 0f ? actions.BaseMinSize : 0.015f;
+            float baseMaxSize = actions != null && actions.BaseMaxSize > 0f ? actions.BaseMaxSize : 0.015f;
+            Vector3 baseLocalVel = actions != null && actions.BaseLocalVelocity.sqrMagnitude > 0.0001f ? actions.BaseLocalVelocity : new Vector3(0f, -8f, 0f);
+            Vector3 baseWorldVel = actions != null ? actions.BaseWorldVelocity : Vector3.zero;
+            float baseMaxParticleSize = actions != null && actions.BaseMaxParticleSize > 0f ? actions.BaseMaxParticleSize : 0.3f;
+            Texture baseTexture = actions != null ? actions.BaseTexture : null;
+            float baseTintAlpha = actions != null && actions.BaseTintAlpha > 0f ? actions.BaseTintAlpha : 0.318f;
+            float[] baseAlphas = actions != null && actions.BaseAlphas != null && actions.BaseAlphas.Length > 0 ? actions.BaseAlphas : DefaultAlphas;
+
+            float len = PeeStyle.ClampScale(style.Length);
+            float thick = PeeStyle.ClampScale(style.Thickness);
+            float speed = Mathf.Abs(baseLocalVel.y) > 0.01f ? Mathf.Abs(baseLocalVel.y) : 8f;
+            emitter.localVelocity = new Vector3(baseLocalVel.x, -speed * len, baseLocalVel.z);
+            emitter.worldVelocity = baseWorldVel;
+
+            float eMul = Mathf.Clamp(len, 0.4f, 6f);
+            emitter.minEnergy = baseMinEnergy * eMul;
+            emitter.maxEnergy = baseMaxEnergy * eMul;
+
+            bool hasCustom = style.Shape == PeeShape.CustomImage && shapeTexture != null;
+            float boost = hasCustom ? 3.5f : 1f;
+            emitter.minSize = baseMinSize * thick * boost;
+            emitter.maxSize = baseMaxSize * thick * boost;
+
+            float cr, cg, cb;
+            if (style.Rainbow)
+            {
+                PeeStyle.HueToRgb(rainbowHue, out cr, out cg, out cb);
+            }
+            else if (hasCustom)
+            {
+                cr = 1f;
+                cg = 1f;
+                cb = 1f;
+            }
+            else
+            {
+                cr = style.R / 255f;
+                cg = style.G / 255f;
+                cb = style.B / 255f;
             }
 
             ParticleAnimator animator = emitter.GetComponent<ParticleAnimator>();
@@ -165,8 +293,11 @@ namespace SummerSync.Unity.Players
                 {
                     for (int i = 0; i < colors.Length; i++)
                     {
-                        float fade = i < colors.Length - 1 ? 0.85f : 0.65f;
-                        colors[i] = new Color(fade, 0.03f, 0.03f, colors[i].a);
+                        float fade = i < colors.Length - 1 ? 1f : 0.8f;
+                        float alpha = hasCustom
+                            ? (i < colors.Length - 1 ? 1f : 0f)
+                            : baseAlphas[Math.Min(i, baseAlphas.Length - 1)];
+                        colors[i] = new Color(cr * fade, cg * fade, cb * fade, alpha);
                     }
 
                     animator.colorAnimation = colors;
@@ -174,19 +305,41 @@ namespace SummerSync.Unity.Players
                 }
             }
 
+            ParticleRenderer pr = emitter.GetComponent<ParticleRenderer>();
+            if (pr != null)
+            {
+                pr.maxParticleSize = Mathf.Clamp(Mathf.Max(baseMaxParticleSize, 0.28f * thick * (hasCustom ? 2f : 1f)), 0.3f, 2f);
+            }
+
             Renderer renderer = emitter.GetComponent<Renderer>();
             if (renderer != null && renderer.material != null)
             {
                 Material mat = renderer.material;
+                if (style.Shape == PeeShape.Default || shapeTexture == null)
+                {
+                    if (baseTexture != null)
+                    {
+                        mat.mainTexture = baseTexture;
+                    }
+                }
+                else
+                {
+                    mat.mainTexture = shapeTexture;
+                }
+
+                float tintAlpha = hasCustom
+                    ? 0.92f
+                    : (style.Shape == PeeShape.Circle || style.Shape == PeeShape.Square)
+                        ? Mathf.Max(baseTintAlpha, 0.72f)
+                        : baseTintAlpha;
+                var tint = new Color(cr, cg, cb, tintAlpha);
                 if (mat.HasProperty("_TintColor"))
                 {
-                    Color currentColor = mat.GetColor("_TintColor");
-                    mat.SetColor("_TintColor", new Color(0.85f, 0.03f, 0.03f, currentColor.a));
+                    mat.SetColor("_TintColor", tint);
                 }
                 else if (mat.HasProperty("_Color"))
                 {
-                    Color currentColor = mat.color;
-                    mat.color = new Color(0.85f, 0.03f, 0.03f, currentColor.a);
+                    mat.color = tint;
                 }
             }
         }

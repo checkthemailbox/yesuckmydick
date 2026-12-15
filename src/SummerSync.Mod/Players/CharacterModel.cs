@@ -412,6 +412,14 @@ namespace SummerSync.Unity.Players
             }
         }
 
+        public void SetPeeStyle(PeeStyle style, Texture2D texture, float rainbowHue)
+        {
+            if (activity != null)
+            {
+                activity.SetPeeStyle(style, texture, rainbowHue);
+            }
+        }
+
         public void Hide()
         {
             if (root != null && root.activeSelf)
