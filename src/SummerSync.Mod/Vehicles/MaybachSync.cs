@@ -36,18 +36,22 @@ namespace SummerSync.Unity.Vehicles
 
         private static readonly Color32[] UpperPaints =
         {
+            new Color32(124, 20, 38, 255),  // Royal Burgundy / Champagne Gold
+            new Color32(22, 52, 118, 255),  // Sapphire Blue / Champagne Gold
+            new Color32(18, 82, 48, 255),   // Emerald Green / Champagne Gold
+            new Color32(24, 24, 28, 255),   // Obsidian Black / Gold
+            new Color32(162, 24, 26, 255),  // Crimson Red / Pearl Cream
             new Color32(34, 36, 42, 255),   // Obsidian / Silver
-            new Color32(62, 40, 28, 255),   // Champagne Gold / Espresso
-            new Color32(94, 20, 32, 255),   // Deep Burgundy / Pearl
-            new Color32(22, 24, 28, 255),   // Midnight Black
         };
 
         private static readonly Color32[] LowerPaints =
         {
+            new Color32(216, 180, 114, 255), // Royal Burgundy / Champagne Gold
+            new Color32(216, 180, 114, 255), // Sapphire Blue / Champagne Gold
+            new Color32(214, 178, 116, 255), // Emerald Green / Champagne Gold
+            new Color32(210, 170, 96, 255),  // Obsidian Black / Gold
+            new Color32(234, 226, 208, 255), // Crimson Red / Pearl Cream
             new Color32(174, 176, 178, 255), // Obsidian / Silver
-            new Color32(198, 176, 132, 255), // Champagne Gold / Espresso
-            new Color32(220, 214, 202, 255), // Deep Burgundy / Pearl
-            new Color32(28, 30, 34, 255),    // Midnight Black
         };
 
         private readonly Logger log;

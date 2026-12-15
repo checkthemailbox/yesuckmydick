@@ -25,10 +25,12 @@ namespace SummerSync.Core.Vehicles
 
         public static readonly string[] PaintNames =
         {
+            "Royal Burgundy / Champagne Gold",
+            "Sapphire Blue / Champagne Gold",
+            "Emerald Green / Champagne Gold",
+            "Obsidian Black / Gold",
+            "Crimson Red / Pearl Cream",
             "Obsidian / Silver",
-            "Champagne Gold / Espresso",
-            "Deep Burgundy / Pearl",
-            "Midnight Black",
         };
 
         public static int ClampPaint(int index)
