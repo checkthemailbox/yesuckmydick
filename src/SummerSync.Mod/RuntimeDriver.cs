@@ -6,6 +6,7 @@ using SummerSync.Core.Players;
 using SummerSync.Core.World;
 using SummerSync.Unity.Menu;
 using SummerSync.Unity.Objects;
+using SummerSync.Unity.Optimize;
 using SummerSync.Unity.Players;
 using SummerSync.Unity.Reports;
 using SummerSync.Unity.Vehicles;
@@ -49,6 +50,10 @@ namespace SummerSync.Unity
         private WeaponSystem weapons;
         private bool weaponsFailed;
         private bool weaponsHudFailed;
+        private RoamingNpcSync roamingNpcs;
+        private bool roamingNpcsFailed;
+        private MopCompatSync mopCompat;
+        private bool mopCompatFailed;
         private DoorSync doors;
         private WorldSync world;
         private bool worldFailed;
@@ -1087,6 +1092,8 @@ namespace SummerSync.Unity
             maybach = new MaybachSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
             players = new PlayerPresenter(ModRuntime.Log, ModRuntime.Network.Manager, transform, vehicles);
             weapons = new WeaponSystem(ModRuntime.Log, ModRuntime.Network.Manager, players, vehicles);
+            roamingNpcs = new RoamingNpcSync(ModRuntime.Log, ModRuntime.Network.Manager, transform);
+            mopCompat = new MopCompatSync(ModRuntime.Log, ModRuntime.Network.Manager, players);
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits.HideOthers = ModRuntime.HideOthersShirts;
@@ -1546,8 +1553,21 @@ namespace SummerSync.Unity
             frameMeter.Start(ModRuntime.Network.Now);
             LateUpdateParts();
 
+            if (!mopCompatFailed && mopCompat != null)
+            {
+                try
+                {
+                    mopCompat.LateUpdate(ModRuntime.Network.Now, playersFailed || HostWorld.InMenu ? null : players.LocalPlayer);
+                }
+                catch (Exception exception)
+                {
+                    mopCompatFailed = true;
+                    ModRuntime.Log.Warning(LogCategory.General, "MOP multiplayer compatibility disabled until reload: " + exception.Message);
+                }
+            }
+
             // After everything that shares the world: the optimizer looks at where the players were just placed.
-            if (!optimizerFailed)
+            if (!optimizerFailed && !MopCompatSync.IsMopLoaded)
             {
                 try
                 {
@@ -1698,6 +1718,20 @@ namespace SummerSync.Unity
                 }
             }
             FrameMeter.Mark("weapons.LateUpdate");
+
+            if (!roamingNpcsFailed && roamingNpcs != null)
+            {
+                try
+                {
+                    roamingNpcs.LateUpdate(ModRuntime.Network.Now, HostWorld.InMenu ? null : localPlayer);
+                }
+                catch (Exception exception)
+                {
+                    roamingNpcsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Roaming NPCs failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("roamingNpcs.LateUpdate");
 
             // What the games made first: what is made here for another player is then found in the same frame.
             if (!spawnsFailed && !objectsFailed)
@@ -3146,6 +3180,7 @@ namespace SummerSync.Unity
             if (radio != null) radio.Release();
             if (pee != null) pee.Dispose();
             if (weapons != null) weapons.Dispose();
+            if (roamingNpcs != null) roamingNpcs.Dispose();
             if (maybach != null) maybach.Dispose();
             ReleaseOptimizer();
             if (report != null)

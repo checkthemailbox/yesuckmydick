@@ -26,6 +26,8 @@ namespace SummerSync.Unity.Weapons
         private readonly PlayerPresenter players;
         private readonly VehiclePresenter vehicles;
         private readonly WeaponLoadout loadout = new WeaponLoadout();
+        private readonly WeaponDestruction destruction = new WeaponDestruction();
+        private Transform currentLocalPlayer;
 
         private readonly List<TracerFx> tracers = new List<TracerFx>();
         private readonly List<RocketProjectile> rockets = new List<RocketProjectile>();
@@ -99,6 +101,12 @@ namespace SummerSync.Unity.Weapons
             this.manager = manager;
             this.players = players;
             this.vehicles = vehicles;
+            ModRuntime.DestructionRepairRequested += OnRepairRequested;
+        }
+
+        private void OnRepairRequested()
+        {
+            destruction.RepairAll();
         }
 
         public void LateUpdate(double now, Transform localPlayer, bool blockInput)
@@ -106,9 +114,11 @@ namespace SummerSync.Unity.Weapons
             SyncTallySubscription();
 
             float dt = Time.deltaTime;
+            currentLocalPlayer = localPlayer;
             UpdateTracers(dt);
             UpdateRockets(dt);
             UpdateExplosions(dt);
+            destruction.Update(dt);
             if (dryFireBannerTimer > 0f) dryFireBannerTimer -= dt;
             if (statusBannerTimer > 0f) statusBannerTimer -= dt;
 
@@ -171,6 +181,18 @@ namespace SummerSync.Unity.Weapons
                     Input.GetAxisRaw("Mouse Y"),
                     localAudio);
                 UpdateAdsFov(cam, loadout.ActiveSpec, localRig.AdsBlend);
+                if (cam != null && destruction.CameraShake > 0.01f)
+                {
+                    float s = destruction.CameraShake * 0.045f;
+                    localRig.Root.localPosition = new Vector3(
+                        UnityEngine.Random.Range(-s, s),
+                        UnityEngine.Random.Range(-s, s),
+                        0f);
+                }
+                else
+                {
+                    localRig.Root.localPosition = Vector3.zero;
+                }
             }
             else
             {
@@ -293,6 +315,8 @@ namespace SummerSync.Unity.Weapons
             Vector3 aimDir = cam != null ? cam.transform.forward : (localRig != null ? localRig.MuzzleWorldForward : Vector3.forward);
             Vector3 muzzle = localRig != null ? localRig.MuzzleWorldPosition : (aimOrigin + aimDir * 0.4f);
 
+            destruction.SpawnMuzzleSmoke(muzzle, aimDir, spec.IsExplosive);
+
             if (spec.IsExplosive)
             {
                 SpawnRocket(muzzle + aimDir * 0.25f, aimDir, spec, true);
@@ -319,7 +343,9 @@ namespace SummerSync.Unity.Weapons
                 if (Physics.Raycast(origin + shotDir * 0.28f, shotDir, out hit, spec.Range))
                 {
                     end = hit.point;
-                    SpawnImpactSpark(hit.point, hit.normal);
+                    float damage = DamageFor(spec.Id);
+                    float holeSize = spec.RedShell ? 0.042f : (spec.Id == WeaponId.Rifle ? 0.075f : 0.056f);
+                    destruction.HandleBulletImpact(hit, shotDir, damage, spec.HitImpulse, holeSize, applyPhysics);
                     if (applyPhysics && hit.rigidbody != null && !hit.rigidbody.isKinematic)
                     {
                         hit.rigidbody.AddForceAtPosition(shotDir * spec.HitImpulse, hit.point, ForceMode.Impulse);
@@ -327,6 +353,18 @@ namespace SummerSync.Unity.Weapons
                 }
 
                 SpawnTracer(muzzle, end, spec.RedShell);
+            }
+        }
+
+        private static float DamageFor(WeaponId id)
+        {
+            switch (id)
+            {
+                case WeaponId.Pistol: return 38f;
+                case WeaponId.Smg: return 26f;
+                case WeaponId.Shotgun: return 24f;
+                case WeaponId.Rifle: return 44f;
+                default: return 35f;
             }
         }
 
@@ -358,23 +396,6 @@ namespace SummerSync.Unity.Weapons
             go.GetComponent<Renderer>().material = mat;
 
             tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.055f });
-        }
-
-        private void SpawnImpactSpark(Vector3 point, Vector3 normal)
-        {
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = "BulletSpark";
-            Collider col = go.GetComponent<Collider>();
-            if (col != null) UnityEngine.Object.Destroy(col);
-
-            go.transform.position = point + normal * 0.03f;
-            go.transform.rotation = UnityEngine.Random.rotation;
-            go.transform.localScale = new Vector3(0.09f, 0.09f, 0.09f);
-
-            Material mat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 195, 90, 255));
-            go.GetComponent<Renderer>().material = mat;
-
-            tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.09f });
         }
 
         private void SpawnRocket(Vector3 start, Vector3 dir, WeaponSpec spec, bool dealsPhysics)
@@ -446,7 +467,7 @@ namespace SummerSync.Unity.Weapons
                 RaycastHit hit;
                 if (dist > 0.001f && Physics.Raycast(pos, step / dist, out hit, dist + 0.15f))
                 {
-                    DetonateRocket(hit.point, rpg, r.DealsPhysics);
+                    DetonateRocket(hit.point, hit.normal, hit.collider, rpg, r.DealsPhysics);
                     UnityEngine.Object.Destroy(r.Go);
                     rockets.RemoveAt(i);
                     continue;
@@ -480,7 +501,7 @@ namespace SummerSync.Unity.Weapons
             tracers.Add(new TracerFx { Go = puff, Age = 0f, Life = 0.35f });
         }
 
-        private void DetonateRocket(Vector3 center, WeaponSpec rpg, bool dealsPhysics)
+        private void DetonateRocket(Vector3 center, Vector3 normal, Collider directHit, WeaponSpec rpg, bool dealsPhysics)
         {
             AudioSource.PlayClipAtPoint(WeaponAudio.Explosion, center, 1.0f);
 
@@ -489,31 +510,20 @@ namespace SummerSync.Unity.Weapons
             Collider col = fireball.GetComponent<Collider>();
             if (col != null) UnityEngine.Object.Destroy(col);
             fireball.transform.position = center;
-            fireball.transform.localScale = Vector3.one * 0.8f;
+            fireball.transform.localScale = Vector3.one * 0.9f;
             fireball.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 145, 35, 255));
 
             Light light = fireball.AddComponent<Light>();
             light.type = LightType.Point;
             light.color = new Color(1f, 0.55f, 0.15f);
-            light.intensity = 6f;
-            light.range = 18f;
+            light.intensity = 7f;
+            light.range = 24f;
 
-            explosions.Add(new ExplosionFx { Sphere = fireball, Light = light, Age = 0f, Duration = 0.55f });
+            explosions.Add(new ExplosionFx { Sphere = fireball, Light = light, Age = 0f, Duration = 0.62f });
 
-            if (dealsPhysics && rpg != null)
+            if (rpg != null)
             {
-                Collider[] cols = Physics.OverlapSphere(center, rpg.BlastRadius);
-                var pushed = new HashSet<Rigidbody>();
-                for (int i = 0; i < cols.Length; i++)
-                {
-                    Rigidbody rb = cols[i] == null ? null : cols[i].attachedRigidbody;
-                    if (rb == null || rb.isKinematic || !pushed.Add(rb))
-                    {
-                        continue;
-                    }
-
-                    rb.AddExplosionForce(rpg.BlastForce, center, rpg.BlastRadius, 1.6f, ForceMode.Impulse);
-                }
+                destruction.DetonateRpg(center, normal, directHit, rpg.BlastRadius, rpg.BlastForce, dealsPhysics, currentLocalPlayer);
             }
         }
 
@@ -1009,12 +1019,14 @@ namespace SummerSync.Unity.Weapons
 
         public void Dispose()
         {
+            ModRuntime.DestructionRepairRequested -= OnRepairRequested;
             if (currentTallies != null)
             {
                 currentTallies.StateWanted -= OnTallyState;
                 currentTallies = null;
             }
 
+            destruction.Dispose();
             DestroyLocalRig();
             DestroyRemoteGuns();
             for (int i = 0; i < tracers.Count; i++) if (tracers[i].Go != null) UnityEngine.Object.Destroy(tracers[i].Go);

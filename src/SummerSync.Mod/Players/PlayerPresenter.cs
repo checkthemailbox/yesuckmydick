@@ -142,6 +142,15 @@ namespace SummerSync.Unity.Players
             get { return othersUnplaced; }
         }
 
+        public void CopyOthersPositions(List<Vector3> into)
+        {
+            if (into == null) return;
+            for (int i = 0; i < othersAt.Count; i++)
+            {
+                into.Add(othersAt[i]);
+            }
+        }
+
         public void PlaceOthers(SummerSync.Core.Optimize.PlayerPlaces places)
         {
             for (int i = 0; i < othersAt.Count; i++)

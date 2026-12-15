@@ -60,8 +60,8 @@ namespace SummerSync.Unity.Vehicles
 
         private TallyReplication currentTallies;
         private GameObject instance;
-        private Material upperPaintMat;
-        private Material lowerPaintMat;
+        private readonly List<Material> upperPaintMats = new List<Material>();
+        private readonly List<Material> lowerPaintMats = new List<Material>();
         private int appliedPaint = -1;
         private bool registered;
         private bool spawnRequested;
@@ -94,8 +94,8 @@ namespace SummerSync.Unity.Vehicles
             if (localPlayer == null)
             {
                 instance = null;
-                upperPaintMat = null;
-                lowerPaintMat = null;
+                upperPaintMats.Clear();
+                lowerPaintMats.Clear();
                 appliedPaint = -1;
                 registered = false;
                 spawnRequested = false;
@@ -343,11 +343,47 @@ namespace SummerSync.Unity.Vehicles
             bodyHolder.transform.localRotation = Quaternion.identity;
             bodyHolder.transform.localScale = Vector3.one;
 
-            string[] separateParts = { "steering", "wheel_tire", "wheel_rim" };
+            string[] separateParts =
+            {
+                "steering", "wheel_tire", "wheel_rim",
+                "doorL_lower", "doorL_upper", "doorL_chrome", "doorL_glass", "doorL_dash", "doorL_seats", "doorL_wood",
+                "doorR_lower", "doorR_upper", "doorR_chrome", "doorR_glass", "doorR_dash", "doorR_seats", "doorR_wood",
+                "boot_upper", "boot_chrome",
+            };
             Dictionary<string, Transform> bodyParts = MeshBundle.InstantiateAll(asset, bodyHolder.transform, true, separateParts);
 
-            upperPaintMat = GetPartMaterial(bodyParts, "body_upper");
-            lowerPaintMat = GetPartMaterial(bodyParts, "body_lower");
+            upperPaintMats.Clear();
+            lowerPaintMats.Clear();
+            CollectPaintMaterial(bodyParts, "body_upper", upperPaintMats);
+            CollectPaintMaterial(bodyParts, "body_lower", lowerPaintMats);
+
+            // Mount articulated left/right doors & trunk lid at exact car-space (0,0,0), then re-parent onto
+            // Ferndale's real HingeJoint transforms with worldPositionStays=true so opening the MSC handles
+            // physically swings our Maybach doors & trunk lid wide open with full MSC physics & DoorSync!
+            MountHingedGroup(
+                asset,
+                bodyHolder.transform,
+                root.Find("DriverDoors/door(leftx)"),
+                "MaybachDoorLeft",
+                new[] { "doorL_lower", "doorL_upper", "doorL_chrome", "doorL_glass", "doorL_dash", "doorL_seats", "doorL_wood" },
+                "doorL_upper",
+                "doorL_lower");
+            MountHingedGroup(
+                asset,
+                bodyHolder.transform,
+                root.Find("DriverDoors/door(right)"),
+                "MaybachDoorRight",
+                new[] { "doorR_lower", "doorR_upper", "doorR_chrome", "doorR_glass", "doorR_dash", "doorR_seats", "doorR_wood" },
+                "doorR_upper",
+                "doorR_lower");
+            MountHingedGroup(
+                asset,
+                bodyHolder.transform,
+                root.Find("Bootlid/Bootlid") ?? root.Find("Bootlid"),
+                "MaybachBootlid",
+                new[] { "boot_upper", "boot_chrome" },
+                "boot_upper",
+                null);
 
             // Mount custom MSC wood-and-leather Maybach steering wheel onto Ferndale's rotating steering pivot.
             SsmPartData steerPart = asset.FindPart("steering");
@@ -389,6 +425,46 @@ namespace SummerSync.Unity.Vehicles
                 MountWheel(root, "wheelRL", tirePart, rimPart, true);
                 MountWheel(root, "wheelRR", tirePart, rimPart, false);
             }
+        }
+
+        private void MountHingedGroup(
+            SsmAsset asset,
+            Transform carSpaceParent,
+            Transform hingeTarget,
+            string groupName,
+            string[] partNames,
+            string upperName,
+            string lowerName)
+        {
+            var group = new GameObject(groupName);
+            group.transform.parent = carSpaceParent;
+            group.transform.localPosition = Vector3.zero;
+            group.transform.localRotation = Quaternion.identity;
+            group.transform.localScale = Vector3.one;
+
+            for (int i = 0; i < partNames.Length; i++)
+            {
+                SsmPartData part = asset.FindPart(partNames[i]);
+                if (part == null) continue;
+                GameObject go = MeshBundle.InstantiatePart(part, group.transform, true, true);
+                Renderer r = go.GetComponent<Renderer>();
+                if (r != null)
+                {
+                    if (partNames[i] == upperName) upperPaintMats.Add(r.material);
+                    else if (partNames[i] == lowerName) lowerPaintMats.Add(r.material);
+                }
+            }
+
+            if (hingeTarget != null)
+            {
+                group.transform.SetParent(hingeTarget, true);
+            }
+        }
+
+        private static void CollectPaintMaterial(Dictionary<string, Transform> parts, string name, List<Material> list)
+        {
+            Material m = GetPartMaterial(parts, name);
+            if (m != null) list.Add(m);
         }
 
         private static void MountWheel(Transform root, string wheelName, SsmPartData tirePart, SsmPartData rimPart, bool isLeft)
@@ -602,25 +678,34 @@ namespace SummerSync.Unity.Vehicles
         {
             int idx = MaybachWire.ClampPaint(paintIndex);
             appliedPaint = idx;
-            if (upperPaintMat != null)
+            for (int i = 0; i < upperPaintMats.Count; i++)
             {
-                upperPaintMat.color = UpperPaints[idx];
+                if (upperPaintMats[i] != null) upperPaintMats[i].color = UpperPaints[idx];
             }
 
-            if (lowerPaintMat != null)
+            for (int i = 0; i < lowerPaintMats.Count; i++)
             {
-                lowerPaintMat.color = LowerPaints[idx];
+                if (lowerPaintMats[i] != null) lowerPaintMats[i].color = LowerPaints[idx];
             }
         }
 
         private void CachePaintMaterials(Transform root)
         {
-            Transform body = root.Find("MaybachBody");
-            if (body == null) return;
-            Transform upper = body.Find("body_upper");
-            Transform lower = body.Find("body_lower");
-            upperPaintMat = upper != null && upper.GetComponent<Renderer>() != null ? upper.GetComponent<Renderer>().material : null;
-            lowerPaintMat = lower != null && lower.GetComponent<Renderer>() != null ? lower.GetComponent<Renderer>().material : null;
+            upperPaintMats.Clear();
+            lowerPaintMats.Clear();
+            Renderer[] all = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                string n = all[i].gameObject.name;
+                if (n == "body_upper" || n == "doorL_upper" || n == "doorR_upper" || n == "boot_upper")
+                {
+                    upperPaintMats.Add(all[i].material);
+                }
+                else if (n == "body_lower" || n == "doorL_lower" || n == "doorR_lower")
+                {
+                    lowerPaintMats.Add(all[i].material);
+                }
+            }
         }
 
         private static Material GetPartMaterial(Dictionary<string, Transform> parts, string name)
@@ -639,8 +724,8 @@ namespace SummerSync.Unity.Vehicles
                 instance = null;
             }
 
-            upperPaintMat = null;
-            lowerPaintMat = null;
+            upperPaintMats.Clear();
+            lowerPaintMats.Clear();
             appliedPaint = -1;
         }
 

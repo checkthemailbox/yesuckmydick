@@ -279,6 +279,33 @@ namespace SummerSync.Unity
         public static SettingsKeybind GunReloadKey { get; set; }
         public static SettingsKeybind GunCycleKey { get; set; }
 
+        public static event Action DestructionRepairRequested;
+
+        public static void RequestDestructionRepair()
+        {
+            Action handler = DestructionRepairRequested;
+            if (handler != null) handler();
+        }
+
+        private static SettingsCheckBox roamingNpcsEnabled;
+        private static SettingsSliderInt roamingNpcCount;
+
+        public static bool RoamingNpcsEnabled
+        {
+            get { return roamingNpcsEnabled == null || roamingNpcsEnabled.GetValue(); }
+        }
+
+        public static int RoamingNpcCount
+        {
+            get { return roamingNpcCount == null ? 14 : roamingNpcCount.GetValue(); }
+        }
+
+        public static void UseRoamingNpcSettings(SettingsCheckBox enabled, SettingsSliderInt count)
+        {
+            roamingNpcsEnabled = enabled;
+            roamingNpcCount = count;
+        }
+
         private static SettingsDropDownList maybachPaint;
         private static SettingsText maybachStatus;
 

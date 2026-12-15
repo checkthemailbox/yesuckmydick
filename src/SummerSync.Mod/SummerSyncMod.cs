@@ -47,6 +47,8 @@ namespace SummerSync.Unity
         private SettingsTextBox peeCustomImage;
         private SettingsText peeStatus;
         private SettingsCheckBox gunsEnabled;
+        private SettingsCheckBox roamingNpcsEnabled;
+        private SettingsSliderInt roamingNpcCount;
         private SettingsDropDownList maybachPaint;
         private SettingsText maybachStatus;
         private SettingsKeybind toggleOverlay;
@@ -117,10 +119,16 @@ namespace SummerSync.Unity
             Settings.AddButton("Apply / reload from path", ModRuntime.RequestPeeImageReload, true);
             ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage, peeStatus);
 
-            Settings.AddHeader("Weapons (Guns)", false, true);
+            Settings.AddHeader("Weapons (Guns & RPG Destruction)", false, true);
             gunsEnabled = Settings.AddCheckBox("gunsEnabled", "Enable animated guns (Pistol, SMG, Shotgun, RK-62, RPG-7)", true, null, true);
             ModRuntime.UseGunsSetting(gunsEnabled);
-            Settings.AddText("Equip/holster: G | Cycle: Tab or Scroll | Direct slots: 5-9 | Fire: LMB | Aim: RMB | Reload: R (infinite reserve ammo).", true);
+            Settings.AddButton("Repair / restore RPG destruction & bullet holes", ModRuntime.RequestDestructionRepair, true);
+            Settings.AddText("Equip/holster: G | Cycle: Tab/Scroll | Slots: 5-9 | Fire: LMB | ADS: RMB | Reload: R (infinite reserve).", true);
+
+            Settings.AddHeader("Roaming MSC NPCs", false, true);
+            roamingNpcsEnabled = Settings.AddCheckBox("roamingNpcsEnabled", "Spawn extra roaming native MSC NPCs across the map (shootable)", true, null, true);
+            roamingNpcCount = Settings.AddSlider("roamingNpcCount", "Roaming NPCs spread across map (1 per zone)", 1, 16, 14, null, null, true);
+            ModRuntime.UseRoamingNpcSettings(roamingNpcsEnabled, roamingNpcCount);
 
             Settings.AddHeader("Custom Cars (Maybach S680 V12)", false, true);
             maybachPaint = Settings.AddDropDownList("maybachPaint", "Maybach two-tone finish", MaybachWire.PaintNames, 0, ModRuntime.NotifyMaybachPaintChanged, true);

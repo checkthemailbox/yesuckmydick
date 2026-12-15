@@ -518,25 +518,35 @@ namespace SummerSync.Unity.Weapons
                 vis.Muzzle = fallback;
             }
 
-            // Build crisp low-poly 3D muzzle flash star on muzzle.
+            // Build realistic multi-layered 3D muzzle flash (bright white core + 3 crossed jagged orange petals).
             var flashRoot = new GameObject("MuzzleFlash");
             flashRoot.transform.parent = vis.Muzzle;
-            flashRoot.transform.localPosition = new Vector3(0f, 0f, 0.04f);
+            flashRoot.transform.localPosition = new Vector3(0f, 0f, 0.05f);
             flashRoot.transform.localRotation = Quaternion.identity;
 
-            Material flashMat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 215, 110, 255));
-            for (int f = 0; f < 2; f++)
+            Material outerFlashMat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 168, 46, 255));
+            Material coreFlashMat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 248, 210, 255));
+            for (int f = 0; f < 3; f++)
             {
                 GameObject blade = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 blade.name = "Blade" + f;
                 Collider col = blade.GetComponent<Collider>();
                 if (col != null) Object.Destroy(col);
                 blade.transform.parent = flashRoot.transform;
-                blade.transform.localPosition = Vector3.zero;
-                blade.transform.localRotation = Quaternion.Euler(0f, 0f, f * 90f);
-                blade.transform.localScale = new Vector3(0.095f, 0.018f, 0.12f);
-                blade.GetComponent<Renderer>().material = flashMat;
+                blade.transform.localPosition = new Vector3(0f, 0f, 0.03f);
+                blade.transform.localRotation = Quaternion.Euler(0f, 0f, f * 60f);
+                blade.transform.localScale = new Vector3(0.115f, 0.014f, 0.16f);
+                blade.GetComponent<Renderer>().material = outerFlashMat;
             }
+
+            GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            core.name = "FlashCore";
+            Collider coreCol = core.GetComponent<Collider>();
+            if (coreCol != null) Object.Destroy(coreCol);
+            core.transform.parent = flashRoot.transform;
+            core.transform.localPosition = Vector3.zero;
+            core.transform.localScale = new Vector3(0.055f, 0.055f, 0.085f);
+            core.GetComponent<Renderer>().material = coreFlashMat;
 
             flashRoot.SetActive(false);
             vis.FlashMesh = flashRoot;
