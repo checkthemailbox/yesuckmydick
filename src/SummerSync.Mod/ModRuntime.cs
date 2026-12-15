@@ -76,6 +76,19 @@ namespace SummerSync.Unity
             importMusic = setting;
         }
 
+        private static SettingsCheckBox customRadio;
+
+        /// <summary>Whether custom songs play on the radio (on unless switched off in mod settings).</summary>
+        public static bool CustomRadioSongs
+        {
+            get { return customRadio == null || customRadio.GetValue(); }
+        }
+
+        public static void UseCustomRadioSetting(SettingsCheckBox setting)
+        {
+            customRadio = setting;
+        }
+
         private static SettingsCheckBox optimizerSetting;
         private static bool optimizerAsked;
         private static SettingsCheckBox hideShirtsSetting;

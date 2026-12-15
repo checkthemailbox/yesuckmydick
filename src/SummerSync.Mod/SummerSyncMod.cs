@@ -35,6 +35,7 @@ namespace SummerSync.Unity
         private SettingsDropDownList language;
         private SettingsCheckBox showOverlay;
         private SettingsCheckBox importMusic;
+        private SettingsCheckBox customRadio;
         private SettingsCheckBox openConsole;
         private SettingsKeybind toggleOverlay;
         private bool started;
@@ -75,6 +76,8 @@ namespace SummerSync.Unity
             showOverlay = Settings.AddCheckBox("showOverlay", Edition.Developer ? "Show debug overlay" : "Show connection info (F8)", Edition.Developer, null, true);
             importMusic = Settings.AddCheckBox("importMusic", "Import the songs of the game's Radio folder when the game opens", true, null, true);
             ModRuntime.UseMusicSetting(importMusic);
+            customRadio = Settings.AddCheckBox("customRadio", "Play custom songs on the radio", true, null, true);
+            ModRuntime.UseCustomRadioSetting(customRadio);
             openConsole = Settings.AddCheckBox("openConsole", "Open MSCLoader's console on the mod's warnings and errors", false, ApplySettings, true);
 
             // The mod's own optimizer: off unless asked for. The label is made once, so it carries both languages.

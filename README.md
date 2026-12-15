@@ -10,7 +10,9 @@ SummerSync alongside it. The old BepInEx DLL and TCP server are incompatible.
 
 Install the radio build of `Mods/SummerSync.dll` on each computer. Both
 frequencies use the same playlist. Each car can play a different track.
-Turning the radio off silences it without stopping the station clock.
+Turning the radio off silences it without stopping the station clock. You can
+turn off custom songs in MSCLoader's SummerSync mod settings to use the
+game's original radio instead.
 
 Each computer checks the local `LakeSyncRadio` folder beside `mysummercar.exe`
 first, then its `LakeRadio-v1` cache in the mod settings. Missing tracks are

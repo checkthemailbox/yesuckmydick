@@ -31,19 +31,11 @@ namespace SummerSync.Unity.World
             else if (Input.GetKeyDown(KeyCode.DownArrow)) selected = (selected + 1) % count;
             else if (Input.GetKeyDown(KeyCode.PageUp)) selected = Math.Max(0, selected - Page);
             else if (Input.GetKeyDown(KeyCode.PageDown)) selected = Math.Min(count - 1, selected + Page);
-            else if (Input.GetKeyDown(KeyCode.C)) ToggleCustom();
             else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
             {
                 if (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)) ForceSelected();
                 else Tune(selected);
             }
-        }
-
-        private void ToggleCustom()
-        {
-            customEnabled = !customEnabled;
-            PlayerPrefs.SetInt(CustomKey, customEnabled ? 1 : 0);
-            PlayerPrefs.Save();
         }
 
         private void ForceSelected()
@@ -55,7 +47,7 @@ namespace SummerSync.Unity.World
         private void Tune(int index)
         {
             selected = index;
-            if (forced || !customEnabled) return;
+            if (forced || !ModRuntime.CustomRadioSongs) return;
             dial.Select(car, index, BroadcastTime);
             IsOpen = false;
         }
@@ -68,7 +60,7 @@ namespace SummerSync.Unity.World
             int count = library.Lengths.Length;
             var box = new Rect((Screen.width - width) / 2, (Screen.height - height) / 2, width, height);
             Rect body = Ui.Ui.Window(box, Ui.Ui.Of(forced ? "Playing for everyone" : car == 0 ? "Lake Radio" : "Car radio"), Ui.Ui.Of((selected + 1) + " / " + count));
-            float row = body.height / (Page + 4);
+            float row = body.height / (Page + 3);
             string now = "Game radio";
             if (track >= 0)
             {
@@ -92,12 +84,11 @@ namespace SummerSync.Unity.World
                     return;
                 }
             }
-            if (Ui.Ui.Button(new Rect(body.x, body.yMax - 3 * row, body.width, row),
-                customEnabled ? "Turn off custom songs [C]" : "Turn on custom songs [C]")) ToggleCustom();
             if (Ui.Ui.Button(new Rect(body.x, body.yMax - 2 * row, body.width, row),
                 "Force song for everyone [Ctrl+Enter]", true, UiButton.Main)) ForceSelected();
-            string hint = forced ? "After this track: " + (customEnabled ? "custom songs" : "game radio")
-                : customEnabled ? "Enter: play" : "Group songs still play";
+            bool custom = ModRuntime.CustomRadioSongs;
+            string hint = forced ? "After this track: " + (custom ? "custom songs" : "game radio")
+                : custom ? "Enter: play" : "Group songs still play";
             Ui.Ui.Cell(new Rect(body.x, body.yMax - row, body.width, row),
                 Ui.Ui.Of("Up / Down    PgUp / PgDn    " + hint + "    Insert: close"), UiColors.Muted);
         }

@@ -31,8 +31,6 @@ namespace SummerSync.Unity.World
         private TallyReplication tallies;
         private RadioDial dial;
         private ushort car;
-        private const string CustomKey = "LakeSync.CustomRadio";
-        private bool customEnabled;
         private bool forced;
         private int track = -1;
         private float position;
@@ -57,7 +55,6 @@ namespace SummerSync.Unity.World
             this.manager = manager;
             this.vehicles = vehicles;
             this.doors = doors;
-            customEnabled = PlayerPrefs.GetInt(CustomKey, 1) != 0;
             library = new RadioLibrary(Path.GetDirectoryName(Application.dataPath) ?? ".", settingsFolder ?? ".", log);
             stations = new[]
             {
@@ -94,7 +91,7 @@ namespace SummerSync.Unity.World
             Muffle(localPlayer);
             car = manager.Players == null ? (ushort)0 : manager.Players.LocalPose.Parent;
             if (car == 0) vehicles.IdOf(speakerVehicle, out car);
-            int next = dial.Playing(car, BroadcastTime, customEnabled, out position, out forced);
+            int next = dial.Playing(car, BroadcastTime, ModRuntime.CustomRadioSongs, out position, out forced);
             if (track != next)
             {
                 StopTrack();
