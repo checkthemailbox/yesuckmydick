@@ -1,0 +1,13 @@
+# Weapon Model & Audio Credits
+
+## 3D Weapon Base Geometry
+- Pistol, SMG, Pump Shotgun, and Assault Rifle base geometry adapted from AssaultCube (`packages/models/weapons/*/tris_high.md3`) by Markus Bekel ("makkE"), licensed under CC BY-NC-SA 2.5 (non-commercial fan mod).
+- RPG-7 launcher and Maybach S680 custom geometry modeled in Blender for SummerSync.
+
+## Real Firearm Sound Effects (data/sounds/*.wav)
+Sourced from `Deases/GunLib` (CC0 1.0 Universal) / Freesound contributors:
+- Pistol shot & reload: elliotlp / TheRichardGamer (CC0)
+- SMG shot: Freesound CC0
+- Pump shotgun shot & reload: seanmorrissey96 (CC BY-NC 4.0) / lumikon (CC0)
+- AK/RK-62 rifle shot, reload & dry-fire click: LeMudCrab / seroutonin--deprived / Jaszunio15 (CC0)
+- RPG-7 launch, reload & explosion: waxsocks / seroutonin--deprived / IdkMrGarcia (CC0)

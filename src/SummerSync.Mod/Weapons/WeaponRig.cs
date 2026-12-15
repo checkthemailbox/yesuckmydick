@@ -35,9 +35,7 @@ namespace SummerSync.Unity.Weapons
         private Vector2 mouseLag;
         private float pendingEjectTimer = -1f;
         private WeaponSpec pendingEjectSpec;
-        private bool reloadFoleyOut;
-        private bool reloadFoleyIn;
-        private bool reloadFoleyRack;
+        private bool reloadAudioPlayed;
 
         private sealed class WeaponVisual
         {
@@ -139,9 +137,7 @@ namespace SummerSync.Unity.Weapons
             pumpTimer = 0f;
             flashTimer = 0f;
             pendingEjectTimer = -1f;
-            reloadFoleyOut = false;
-            reloadFoleyIn = false;
-            reloadFoleyRack = false;
+            reloadAudioPlayed = false;
 
             if (id == WeaponId.None)
             {
@@ -281,9 +277,7 @@ namespace SummerSync.Unity.Weapons
             // Reload whole-weapon tilt + articulated part motion.
             if (!reloading)
             {
-                reloadFoleyOut = false;
-                reloadFoleyIn = false;
-                reloadFoleyRack = false;
+                reloadAudioPlayed = false;
             }
             else
             {
@@ -430,59 +424,27 @@ namespace SummerSync.Unity.Weapons
         {
             float env = Mathf.Sin(Mathf.Clamp01(p) * Mathf.PI);
 
+            if (!reloadAudioPlayed && foleySource != null)
+            {
+                reloadAudioPlayed = true;
+                foleySource.pitch = 1f;
+                foleySource.PlayOneShot(WeaponAudio.ReloadFor(spec.Id), 0.85f);
+            }
+
             if (spec.ReloadStyle == WeaponReloadStyle.Magazine)
             {
                 pos.y -= 0.055f * env;
                 pos.x -= 0.03f * env;
                 euler.x += 18f * env;
                 euler.z += 28f * env;
-
-                if (foleySource != null)
-                {
-                    if (!reloadFoleyOut && p >= 0.14f)
-                    {
-                        reloadFoleyOut = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadMag, 0.55f);
-                    }
-                    if (!reloadFoleyIn && p >= 0.64f)
-                    {
-                        reloadFoleyIn = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadMag, 0.7f);
-                    }
-                    if (!reloadFoleyRack && p >= 0.80f)
-                    {
-                        reloadFoleyRack = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadRack, 0.65f);
-                    }
-                }
             }
             else if (spec.ReloadStyle == WeaponReloadStyle.PumpTube)
             {
                 pos.y -= 0.04f * env;
                 euler.x -= 22f * env;
                 euler.z -= 34f * env;
-                // Shell insertion jolts.
                 float pulse = Mathf.Sin(p * Mathf.PI * 6f);
                 pos.y += Mathf.Max(0f, pulse) * 0.014f;
-
-                if (foleySource != null)
-                {
-                    if (!reloadFoleyOut && p >= 0.22f)
-                    {
-                        reloadFoleyOut = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadMag, 0.5f);
-                    }
-                    if (!reloadFoleyIn && p >= 0.50f)
-                    {
-                        reloadFoleyIn = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadMag, 0.55f);
-                    }
-                    if (!reloadFoleyRack && p >= 0.78f)
-                    {
-                        reloadFoleyRack = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadRack, 0.8f);
-                    }
-                }
             }
             else
             {
@@ -491,20 +453,6 @@ namespace SummerSync.Unity.Weapons
                 pos.z += 0.06f * env;
                 euler.x += 26f * env;
                 euler.y -= 18f * env;
-
-                if (foleySource != null)
-                {
-                    if (!reloadFoleyIn && p >= 0.45f)
-                    {
-                        reloadFoleyIn = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadMag, 0.75f);
-                    }
-                    if (!reloadFoleyRack && p >= 0.78f)
-                    {
-                        reloadFoleyRack = true;
-                        foleySource.PlayOneShot(WeaponAudio.ReloadRack, 0.75f);
-                    }
-                }
             }
         }
 

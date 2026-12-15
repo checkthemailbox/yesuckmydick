@@ -1,16 +1,19 @@
 using System;
+using System.IO;
+using System.Reflection;
 using SummerSync.Core.Weapons;
 using UnityEngine;
 
 namespace SummerSync.Unity.Weapons
 {
     /// <summary>
-    /// Synthesizes crisp punchy gunfire, dry-fire, reload, pump-rack, and RPG explosion AudioClips
-    /// at runtime (no external WAV assets required).
+    /// Loads real recorded firearm sound effects (16-bit PCM WAVs embedded inside SummerSync.dll:
+    /// gunshots for all 5 weapons, RPG explosion, dry-fire click, and per-weapon real reload foley),
+    /// with a safe procedural fallback if any embedded WAV is unavailable.
     /// </summary>
     internal static class WeaponAudio
     {
-        private const int SampleRate = 22050;
+        private const int FallbackSampleRate = 22050;
 
         private static AudioClip pistolShot;
         private static AudioClip smgShot;
@@ -19,12 +22,14 @@ namespace SummerSync.Unity.Weapons
         private static AudioClip rpgLaunch;
         private static AudioClip rpgExplosion;
         private static AudioClip dryClick;
-        private static AudioClip reloadMag;
-        private static AudioClip reloadRack;
+        private static AudioClip pistolReload;
+        private static AudioClip rifleReload;
+        private static AudioClip shotgunReload;
+        private static AudioClip rpgReload;
 
         public static AudioClip ShotFor(WeaponId id)
         {
-            EnsureBuilt();
+            EnsureLoaded();
             switch (id)
             {
                 case WeaponId.Pistol: return pistolShot;
@@ -36,154 +41,159 @@ namespace SummerSync.Unity.Weapons
             }
         }
 
+        public static AudioClip ReloadFor(WeaponId id)
+        {
+            EnsureLoaded();
+            switch (id)
+            {
+                case WeaponId.Pistol: return pistolReload;
+                case WeaponId.Smg: return pistolReload;
+                case WeaponId.Shotgun: return shotgunReload;
+                case WeaponId.Rifle: return rifleReload;
+                case WeaponId.Rpg: return rpgReload;
+                default: return pistolReload;
+            }
+        }
+
         public static AudioClip Explosion
         {
-            get { EnsureBuilt(); return rpgExplosion; }
+            get { EnsureLoaded(); return rpgExplosion; }
         }
 
         public static AudioClip DryClick
         {
-            get { EnsureBuilt(); return dryClick; }
+            get { EnsureLoaded(); return dryClick; }
         }
 
-        public static AudioClip ReloadMag
-        {
-            get { EnsureBuilt(); return reloadMag; }
-        }
-
-        public static AudioClip ReloadRack
-        {
-            get { EnsureBuilt(); return reloadRack; }
-        }
-
-        private static void EnsureBuilt()
+        private static void EnsureLoaded()
         {
             if (pistolShot != null) return;
-            pistolShot = BuildGunshot("ss_pistol", 0.34f, 190f, 16f, 0.85f, 101);
-            smgShot = BuildGunshot("ss_smg", 0.24f, 240f, 22f, 0.78f, 202);
-            shotgunShot = BuildGunshot("ss_shotgun", 0.62f, 95f, 6.5f, 1.0f, 303);
-            rifleShot = BuildGunshot("ss_rifle", 0.44f, 145f, 11.5f, 0.94f, 404);
-            rpgLaunch = BuildRpgLaunch("ss_rpg_launch");
-            rpgExplosion = BuildExplosion("ss_rpg_boom");
-            dryClick = BuildClick("ss_dry_click", 0.08f, 1450f, 505);
-            reloadMag = BuildClick("ss_reload_mag", 0.14f, 520f, 606);
-            reloadRack = BuildRack("ss_reload_rack");
+
+            pistolShot = LoadEmbeddedWav("SummerSync.sounds.gun_pistol_shot.wav", "ss_pistol_shot")
+                ?? BuildFallbackBang("ss_pistol_fb", 0.30f, 180f, 15f, 101);
+            smgShot = LoadEmbeddedWav("SummerSync.sounds.gun_smg_shot.wav", "ss_smg_shot")
+                ?? BuildFallbackBang("ss_smg_fb", 0.22f, 230f, 20f, 202);
+            shotgunShot = LoadEmbeddedWav("SummerSync.sounds.gun_shotgun_shot.wav", "ss_shotgun_shot")
+                ?? BuildFallbackBang("ss_shotgun_fb", 0.55f, 95f, 6.5f, 303);
+            rifleShot = LoadEmbeddedWav("SummerSync.sounds.gun_rifle_shot.wav", "ss_rifle_shot")
+                ?? BuildFallbackBang("ss_rifle_fb", 0.40f, 145f, 11f, 404);
+            rpgLaunch = LoadEmbeddedWav("SummerSync.sounds.gun_rpg_launch.wav", "ss_rpg_launch")
+                ?? BuildFallbackBang("ss_rpg_fb", 0.75f, 80f, 4.5f, 505);
+            rpgExplosion = LoadEmbeddedWav("SummerSync.sounds.gun_rpg_explosion.wav", "ss_rpg_boom")
+                ?? BuildFallbackBang("ss_boom_fb", 1.25f, 52f, 2.6f, 606);
+            dryClick = LoadEmbeddedWav("SummerSync.sounds.gun_dry_click.wav", "ss_dry_click")
+                ?? BuildFallbackBang("ss_dry_fb", 0.08f, 1400f, 55f, 707);
+            pistolReload = LoadEmbeddedWav("SummerSync.sounds.gun_pistol_reload.wav", "ss_pistol_reload")
+                ?? dryClick;
+            rifleReload = LoadEmbeddedWav("SummerSync.sounds.gun_rifle_reload.wav", "ss_rifle_reload")
+                ?? pistolReload;
+            shotgunReload = LoadEmbeddedWav("SummerSync.sounds.gun_shotgun_reload.wav", "ss_shotgun_reload")
+                ?? pistolReload;
+            rpgReload = LoadEmbeddedWav("SummerSync.sounds.gun_rpg_reload.wav", "ss_rpg_reload")
+                ?? pistolReload;
         }
 
-        private static AudioClip BuildGunshot(string name, float duration, float punchHz, float decay, float gain, uint seed)
+        private static AudioClip LoadEmbeddedWav(string resourceName, string clipName)
         {
-            int count = (int)(SampleRate * duration);
+            try
+            {
+                Assembly asm = typeof(WeaponAudio).Assembly;
+                using (Stream stream = asm.GetManifestResourceStream(resourceName))
+                {
+                    if (stream == null) return null;
+                    using (var reader = new BinaryReader(stream))
+                    {
+                        if (reader.ReadUInt32() != 0x46464952u) return null; // "RIFF"
+                        reader.ReadUInt32(); // file size
+                        if (reader.ReadUInt32() != 0x45564157u) return null; // "WAVE"
+
+                        int channels = 1;
+                        int sampleRate = 22050;
+                        int bitsPerSample = 16;
+                        byte[] pcmBytes = null;
+
+                        while (stream.Position + 8 <= stream.Length)
+                        {
+                            uint chunkId = reader.ReadUInt32();
+                            int chunkSize = reader.ReadInt32();
+                            if (chunkSize < 0 || stream.Position + chunkSize > stream.Length)
+                            {
+                                break;
+                            }
+
+                            if (chunkId == 0x20746D66u) // "fmt "
+                            {
+                                long start = stream.Position;
+                                ushort audioFormat = reader.ReadUInt16();
+                                channels = reader.ReadUInt16();
+                                sampleRate = reader.ReadInt32();
+                                reader.ReadInt32(); // byte rate
+                                reader.ReadUInt16(); // block align
+                                bitsPerSample = reader.ReadUInt16();
+                                stream.Position = start + chunkSize;
+                                if (audioFormat != 1 || bitsPerSample != 16 || channels < 1 || channels > 2)
+                                {
+                                    return null;
+                                }
+                            }
+                            else if (chunkId == 0x61746164u) // "data"
+                            {
+                                pcmBytes = reader.ReadBytes(chunkSize);
+                                break;
+                            }
+                            else
+                            {
+                                stream.Position += chunkSize;
+                            }
+
+                            if ((chunkSize & 1) != 0 && stream.Position < stream.Length)
+                            {
+                                stream.Position++;
+                            }
+                        }
+
+                        if (pcmBytes == null || pcmBytes.Length < 4)
+                        {
+                            return null;
+                        }
+
+                        int sampleCount = pcmBytes.Length / 2;
+                        var samples = new float[sampleCount];
+                        for (int i = 0; i < sampleCount; i++)
+                        {
+                            short s = (short)(pcmBytes[i * 2] | (pcmBytes[i * 2 + 1] << 8));
+                            samples[i] = s / 32768f;
+                        }
+
+                        int frameCount = sampleCount / channels;
+                        AudioClip clip = AudioClip.Create(clipName, frameCount, channels, sampleRate, false);
+                        clip.SetData(samples, 0);
+                        return clip;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static AudioClip BuildFallbackBang(string name, float duration, float hz, float decay, uint seed)
+        {
+            int count = (int)(FallbackSampleRate * duration);
             var data = new float[count];
             uint rng = seed;
-            float lp = 0f;
             for (int i = 0; i < count; i++)
             {
-                float t = i / (float)SampleRate;
+                float t = i / (float)FallbackSampleRate;
                 rng = rng * 1664525u + 1013904223u;
                 float noise = ((rng >> 9) / 4194304f) - 1f;
-                lp = lp * 0.55f + noise * 0.45f;
-
-                float crack = Mathf.Exp(-t * decay * 3.2f) * noise;
-                float body = Mathf.Exp(-t * decay) * lp;
-                float punch = Mathf.Exp(-t * decay * 1.4f) * Mathf.Sin(6.283185f * punchHz * t * Mathf.Exp(-t * 4f));
-                float tail = Mathf.Exp(-t * (decay * 0.42f)) * lp * 0.28f;
-
-                float sample = (crack * 0.85f + body * 0.7f + punch * 0.65f + tail) * gain;
-                data[i] = Mathf.Clamp((float)Math.Tanh(sample * 1.6f), -1f, 1f);
+                float env = Mathf.Exp(-t * decay);
+                float tone = Mathf.Sin(6.283185f * hz * t) * 0.45f + noise * 0.55f;
+                data[i] = Mathf.Clamp(tone * env, -1f, 1f);
             }
 
-            return MakeClip(name, data);
-        }
-
-        private static AudioClip BuildRpgLaunch(string name)
-        {
-            const float duration = 0.85f;
-            int count = (int)(SampleRate * duration);
-            var data = new float[count];
-            uint rng = 707;
-            float lp = 0f;
-            for (int i = 0; i < count; i++)
-            {
-                float t = i / (float)SampleRate;
-                rng = rng * 1664525u + 1013904223u;
-                float noise = ((rng >> 9) / 4194304f) - 1f;
-                lp = lp * 0.72f + noise * 0.28f;
-
-                float pop = Mathf.Exp(-t * 14f) * Mathf.Sin(6.283185f * 85f * t) * 0.9f;
-                float whooshEnv = Mathf.Clamp01(t / 0.04f) * Mathf.Exp(-t * 3.2f);
-                float whoosh = (noise * 0.45f + lp * 0.75f) * whooshEnv;
-                data[i] = Mathf.Clamp((float)Math.Tanh((pop + whoosh) * 1.5f), -1f, 1f);
-            }
-
-            return MakeClip(name, data);
-        }
-
-        private static AudioClip BuildExplosion(string name)
-        {
-            const float duration = 1.65f;
-            int count = (int)(SampleRate * duration);
-            var data = new float[count];
-            uint rng = 808;
-            float lp1 = 0f;
-            float lp2 = 0f;
-            for (int i = 0; i < count; i++)
-            {
-                float t = i / (float)SampleRate;
-                rng = rng * 1664525u + 1013904223u;
-                float noise = ((rng >> 9) / 4194304f) - 1f;
-                lp1 = lp1 * 0.82f + noise * 0.18f;
-                lp2 = lp2 * 0.93f + lp1 * 0.07f;
-
-                float shock = Mathf.Exp(-t * 18f) * noise * 0.9f;
-                float boom = Mathf.Exp(-t * 3.2f) * Mathf.Sin(6.283185f * (52f * Mathf.Exp(-t * 1.2f)) * t) * 1.1f;
-                float rumble = Mathf.Exp(-t * 1.8f) * (lp1 * 0.5f + lp2 * 1.4f);
-                data[i] = Mathf.Clamp((float)Math.Tanh((shock + boom + rumble) * 1.45f), -1f, 1f);
-            }
-
-            return MakeClip(name, data);
-        }
-
-        private static AudioClip BuildClick(string name, float duration, float freq, uint seed)
-        {
-            int count = (int)(SampleRate * duration);
-            var data = new float[count];
-            uint rng = seed;
-            for (int i = 0; i < count; i++)
-            {
-                float t = i / (float)SampleRate;
-                rng = rng * 1664525u + 1013904223u;
-                float noise = ((rng >> 9) / 4194304f) - 1f;
-                float env = Mathf.Exp(-t * 58f);
-                float tone = Mathf.Sin(6.283185f * freq * t) * 0.55f + noise * 0.45f;
-                data[i] = Mathf.Clamp(tone * env * 0.85f, -1f, 1f);
-            }
-
-            return MakeClip(name, data);
-        }
-
-        private static AudioClip BuildRack(string name)
-        {
-            const float duration = 0.28f;
-            int count = (int)(SampleRate * duration);
-            var data = new float[count];
-            uint rng = 909;
-            for (int i = 0; i < count; i++)
-            {
-                float t = i / (float)SampleRate;
-                rng = rng * 1664525u + 1013904223u;
-                float noise = ((rng >> 9) / 4194304f) - 1f;
-                float a = Mathf.Exp(-Mathf.Abs(t - 0.05f) * 65f);
-                float b = Mathf.Exp(-Mathf.Abs(t - 0.17f) * 65f);
-                float clack = (Mathf.Sin(6.283185f * 820f * t) * 0.5f + noise * 0.5f) * (a + b * 1.15f);
-                data[i] = Mathf.Clamp(clack * 0.8f, -1f, 1f);
-            }
-
-            return MakeClip(name, data);
-        }
-
-        private static AudioClip MakeClip(string name, float[] data)
-        {
-            AudioClip clip = AudioClip.Create(name, data.Length, 1, SampleRate, false);
+            AudioClip clip = AudioClip.Create(name, count, 1, FallbackSampleRate, false);
             clip.SetData(data, 0);
             return clip;
         }

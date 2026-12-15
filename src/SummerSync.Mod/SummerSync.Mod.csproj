@@ -41,6 +41,7 @@
     <EmbeddedResource Include="..\..\data\satsuma\values.json" LogicalName="SummerSync.satsuma.values.json" />
     <EmbeddedResource Include="../../data/radio.tsv" LogicalName="LakeSync.radio.tsv" />
     <EmbeddedResource Include="..\..\data\models\*.ssmesh" LogicalName="SummerSync.models.%(Filename).ssmesh" />
+    <EmbeddedResource Include="..\..\data\sounds\*.wav" LogicalName="SummerSync.sounds.%(Filename).wav" />
     <EmbeddedResource Include="..\..\packaging\github-repo.txt" LogicalName="SummerSync.updater.github-repo.txt" />
   </ItemGroup>
 
