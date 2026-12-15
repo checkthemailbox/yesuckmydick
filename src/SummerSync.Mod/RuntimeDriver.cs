@@ -53,6 +53,8 @@ namespace SummerSync.Unity
         private RoamingNpcSync roamingNpcs;
         private bool roamingNpcsFailed;
         private bool roamingNpcsHudFailed;
+        private HouseToySync houseToy;
+        private bool houseToyFailed;
         private MopCompatSync mopCompat;
         private bool mopCompatFailed;
         private DoorSync doors;
@@ -1094,6 +1096,7 @@ namespace SummerSync.Unity
             players = new PlayerPresenter(ModRuntime.Log, ModRuntime.Network.Manager, transform, vehicles);
             weapons = new WeaponSystem(ModRuntime.Log, ModRuntime.Network.Manager, players, vehicles);
             roamingNpcs = new RoamingNpcSync(ModRuntime.Log, ModRuntime.Network.Manager, transform);
+            houseToy = new HouseToySync(ModRuntime.Log, ModRuntime.Network.Manager);
             mopCompat = new MopCompatSync(ModRuntime.Log, ModRuntime.Network.Manager, players);
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
@@ -1734,6 +1737,23 @@ namespace SummerSync.Unity
                 }
             }
             FrameMeter.Mark("roamingNpcs.LateUpdate");
+
+            if (!houseToyFailed && houseToy != null)
+            {
+                try
+                {
+                    bool uiBlocking = HostWorld.InMenu
+                        || (!chatFailed && chat != null && chat.IsOpen)
+                        || (!pickerFailed && picker != null && picker.IsOpen)
+                        || (!reportFailed && report != null && report.IsOpen);
+                    houseToy.LateUpdate(ModRuntime.Network.Now, HostWorld.InMenu ? null : localPlayer, uiBlocking);
+                }
+                catch (Exception exception)
+                {
+                    houseToyFailed = true;
+                    ModRuntime.Log.Error(LogCategory.General, "House prop failed until the main menu loads again. " + exception);
+                }
+            }
 
             // What the games made first: what is made here for another player is then found in the same frame.
             if (!spawnsFailed && !objectsFailed)
@@ -2971,6 +2991,19 @@ namespace SummerSync.Unity
                 }
             }
 
+            if (!houseToyFailed && houseToy != null && !HostWorld.InMenu)
+            {
+                try
+                {
+                    houseToy.OnGUI();
+                }
+                catch (Exception exception)
+                {
+                    houseToyFailed = true;
+                    ModRuntime.Log.Error(LogCategory.General, "House prop HUD failed until the main menu loads again. " + exception);
+                }
+            }
+
             if (playersFailed)
             {
                 return;
@@ -3196,6 +3229,7 @@ namespace SummerSync.Unity
             if (pee != null) pee.Dispose();
             if (weapons != null) weapons.Dispose();
             if (roamingNpcs != null) roamingNpcs.Dispose();
+            if (houseToy != null) houseToy.Dispose();
             if (maybach != null) maybach.Dispose();
             ReleaseOptimizer();
             if (report != null)
