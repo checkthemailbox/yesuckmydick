@@ -52,6 +52,7 @@ namespace SummerSync.Unity
         private bool weaponsHudFailed;
         private RoamingNpcSync roamingNpcs;
         private bool roamingNpcsFailed;
+        private bool roamingNpcsHudFailed;
         private MopCompatSync mopCompat;
         private bool mopCompatFailed;
         private DoorSync doors;
@@ -2953,6 +2954,19 @@ namespace SummerSync.Unity
                 {
                     weaponsHudFailed = true;
                     ModRuntime.Log.Error(LogCategory.Player, "Weapon HUD failed until the main menu loads again. " + exception);
+                }
+            }
+
+            if (!roamingNpcsFailed && !roamingNpcsHudFailed && roamingNpcs != null && !HostWorld.InMenu)
+            {
+                try
+                {
+                    roamingNpcs.OnGUI();
+                }
+                catch (Exception exception)
+                {
+                    roamingNpcsHudFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Roaming NPC combat HUD failed until the main menu loads again. " + exception);
                 }
             }
 

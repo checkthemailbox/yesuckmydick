@@ -29,6 +29,17 @@ namespace SummerSync.Unity.Weapons
         private readonly List<DisabledTarget> disabledTargets = new List<DisabledTarget>();
         private readonly Dictionary<int, float> nativeNpcHp = new Dictionary<int, float>();
         private readonly Dictionary<int, float> nativeNpcRespawn = new Dictionary<int, float>();
+        private readonly List<DownedNativeNpc> downedNativeNpcs = new List<DownedNativeNpc>();
+
+        public static WeaponDestruction Active { get; private set; }
+
+        private sealed class DownedNativeNpc
+        {
+            public Transform Root;
+            public Vector3 SavedPos;
+            public Quaternion SavedRot;
+            public float RespawnAt;
+        }
 
         private Shader alphaParticleShader;
         private Shader additiveParticleShader;
@@ -44,6 +55,11 @@ namespace SummerSync.Unity.Weapons
         private Mesh craterRimMesh;
 
         public float CameraShake { get; private set; }
+
+        public void AddCameraShake(float amount)
+        {
+            CameraShake = Mathf.Max(CameraShake, Mathf.Clamp01(amount));
+        }
 
         private sealed class DebrisPiece
         {
@@ -84,7 +100,33 @@ namespace SummerSync.Unity.Weapons
 
         public void Update(float dt)
         {
+            Active = this;
             if (dt <= 0f) return;
+
+            // Recover downed native MSC NPCs after ~60 s so they return upright cleanly.
+            for (int i = downedNativeNpcs.Count - 1; i >= 0; i--)
+            {
+                DownedNativeNpc dn = downedNativeNpcs[i];
+                if (dn.Root == null)
+                {
+                    downedNativeNpcs.RemoveAt(i);
+                    continue;
+                }
+
+                if (Time.time >= dn.RespawnAt)
+                {
+                    Rigidbody rb = dn.Root.GetComponent<Rigidbody>();
+                    if (rb != null && !rb.isKinematic)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
+
+                    dn.Root.position = dn.SavedPos;
+                    dn.Root.rotation = dn.SavedRot;
+                    downedNativeNpcs.RemoveAt(i);
+                }
+            }
 
             if (CameraShake > 0f)
             {
@@ -557,7 +599,16 @@ namespace SummerSync.Unity.Weapons
             if (hp <= 0f)
             {
                 nativeNpcHp[id] = 100f;
-                nativeNpcRespawn[id] = Time.time + 10f;
+                nativeNpcRespawn[id] = Time.time + 60f;
+
+                // Record original upright pose so this native MSC NPC recovers cleanly after ~60 seconds.
+                downedNativeNpcs.Add(new DownedNativeNpc
+                {
+                    Root = root,
+                    SavedPos = root.position,
+                    SavedRot = root.rotation,
+                    RespawnAt = Time.time + 60f,
+                });
 
                 // Play embedded hi.mp3 death sound!
                 AudioClip deathClip = WeaponAudio.NpcDeath;
@@ -1256,6 +1307,8 @@ namespace SummerSync.Unity.Weapons
 
         public void Dispose()
         {
+            if (Active == this) Active = null;
+            downedNativeNpcs.Clear();
             RepairAll();
             for (int i = 0; i < puffs.Count; i++)
             {
