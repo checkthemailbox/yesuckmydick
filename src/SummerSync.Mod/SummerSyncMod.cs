@@ -7,6 +7,7 @@ using SummerSync.Core;
 using SummerSync.Core.Diagnostics;
 using SummerSync.Core.Logging;
 using SummerSync.Core.Players;
+using SummerSync.Core.Vehicles;
 using SummerSync.Unity.Net;
 using UnityEngine;
 
@@ -45,6 +46,9 @@ namespace SummerSync.Unity
         private SettingsDropDownList peeShape;
         private SettingsTextBox peeCustomImage;
         private SettingsText peeStatus;
+        private SettingsCheckBox gunsEnabled;
+        private SettingsDropDownList maybachPaint;
+        private SettingsText maybachStatus;
         private SettingsKeybind toggleOverlay;
         private bool started;
 
@@ -112,10 +116,27 @@ namespace SummerSync.Unity
             peeCustomImage = Settings.AddTextBox("peeCustomImage", "Custom pee image (optional path or PeeImages file)", string.Empty, "Leave blank or use Upload button above", true);
             Settings.AddButton("Apply / reload from path", ModRuntime.RequestPeeImageReload, true);
             ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage, peeStatus);
+
+            Settings.AddHeader("Weapons (Guns)", false, true);
+            gunsEnabled = Settings.AddCheckBox("gunsEnabled", "Enable animated guns (Pistol, SMG, Shotgun, RK-62, RPG-7)", true, null, true);
+            ModRuntime.UseGunsSetting(gunsEnabled);
+            Settings.AddText("Equip/holster: G | Cycle: Tab or Scroll | Direct slots: 5-9 | Fire: LMB | Aim: RMB | Reload: R (infinite reserve ammo).", true);
+
+            Settings.AddHeader("Custom Cars (Maybach S680 V12)", false, true);
+            maybachPaint = Settings.AddDropDownList("maybachPaint", "Maybach two-tone finish", MaybachWire.PaintNames, 0, ModRuntime.NotifyMaybachPaintChanged, true);
+            Settings.AddButton("Spawn Maybach near player", ModRuntime.RequestMaybachSpawn, true);
+            Settings.AddButton("Teleport Maybach to me", ModRuntime.RequestMaybachTeleport, true);
+            Settings.AddButton("Despawn Maybach", ModRuntime.RequestMaybachDespawn, true);
+            maybachStatus = Settings.AddText("1350 HP AWD twin-turbo V12 luxury sedan. Syncs to all players in multiplayer.", true);
+            ModRuntime.UseMaybachSettings(maybachPaint, maybachStatus);
+
             toggleOverlay = Keybind.Add("toggleOverlay", Edition.Developer ? "Toggle debug overlay" : "Toggle connection info", KeyCode.F8);
             MigrateSavedChatKeybind();
             ModRuntime.ChatKey = Keybind.Add("chat", "Chat: write a line (Enter sends, Esc closes)", Players.ChatBox.DefaultKey);
             ModRuntime.ReportKey = Keybind.Add("report", "Report a bug (also in the Esc menu)", Reports.ReportWindow.DefaultKey);
+            ModRuntime.GunToggleKey = Keybind.Add("gunToggle", "Guns: equip / holster weapon", KeyCode.G);
+            ModRuntime.GunReloadKey = Keybind.Add("gunReload", "Guns: reload weapon (infinite reserve)", KeyCode.R);
+            ModRuntime.GunCycleKey = Keybind.Add("gunCycle", "Guns: cycle next weapon", KeyCode.Tab);
             networkSettings.Create(Edition.Developer);
             if (Edition.Developer)
             {

@@ -108,6 +108,11 @@ namespace SummerSync.Unity.Players
         /// A player said something with the game's keys (<see cref="SpeechSync"/>): played where they are shown, with the
         /// gesture if it has one. Returns what could not be done, or null.
         /// </summary>
+        public bool TryGetAvatar(byte id, out PlayerAvatar avatar)
+        {
+            return avatars.TryGetValue(id, out avatar);
+        }
+
         public string Say(byte id, int kind, int variation)
         {
             PlayerAvatar avatar;

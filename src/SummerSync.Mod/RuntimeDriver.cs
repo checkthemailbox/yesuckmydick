@@ -9,6 +9,7 @@ using SummerSync.Unity.Objects;
 using SummerSync.Unity.Players;
 using SummerSync.Unity.Reports;
 using SummerSync.Unity.Vehicles;
+using SummerSync.Unity.Weapons;
 using SummerSync.Unity.World;
 using UnityEngine;
 
@@ -43,6 +44,10 @@ namespace SummerSync.Unity
         private VehiclePresenter vehicles;
         private MopedFleetSync mopeds;
         private bool mopedsFailed;
+        private MaybachSync maybach;
+        private bool maybachFailed;
+        private WeaponSystem weapons;
+        private bool weaponsFailed;
         private DoorSync doors;
         private WorldSync world;
         private bool worldFailed;
@@ -1078,7 +1083,9 @@ namespace SummerSync.Unity
             useGUILayout = false;
             vehicles = new VehiclePresenter(ModRuntime.Log, ModRuntime.Network.Manager);
             mopeds = new MopedFleetSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
+            maybach = new MaybachSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
             players = new PlayerPresenter(ModRuntime.Log, ModRuntime.Network.Manager, transform, vehicles);
+            weapons = new WeaponSystem(ModRuntime.Log, ModRuntime.Network.Manager, players, vehicles);
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits.HideOthers = ModRuntime.HideOthersShirts;
@@ -1570,6 +1577,19 @@ namespace SummerSync.Unity
 
         private void LateUpdateParts()
         {
+            if (!weaponsFailed && weapons != null && !HostWorld.InMenu)
+            {
+                try
+                {
+                    weapons.OnGUI();
+                }
+                catch (Exception exception)
+                {
+                    weaponsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Weapon HUD failed until the main menu loads again. " + exception);
+                }
+            }
+
             if (playersFailed)
             {
                 return;
@@ -1615,6 +1635,32 @@ namespace SummerSync.Unity
             }
             FrameMeter.Mark("mopeds.LateUpdate");
 
+            if (!maybachFailed && !vehiclesFailed && maybach != null)
+            {
+                try
+                {
+                    if (maybach.LateUpdate(ModRuntime.Network.Now, players.LocalPlayer))
+                    {
+                        vehicles.Refresh(ModRuntime.Network.Now);
+                        if (!doorsFailed)
+                        {
+                            doors.Refresh(ModRuntime.Network.Now);
+                        }
+
+                        if (!fuelFailed)
+                        {
+                            fuel.Refresh(ModRuntime.Network.Now);
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    maybachFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Vehicle, "Custom Maybach vehicle sync failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("maybach.LateUpdate");
+
             // The vehicles first: a player who rides one is read and placed relative to it.
             if (!vehiclesFailed)
             {
@@ -1646,6 +1692,24 @@ namespace SummerSync.Unity
             // Each of these stands or falls by itself: a door that cannot be found must not stop a crate from
             // being carried, nor either of them the players from seeing each other.
             Transform localPlayer = players.LocalPlayer;
+
+            if (!weaponsFailed && weapons != null)
+            {
+                try
+                {
+                    bool uiBlocking = HostWorld.InMenu
+                        || (!chatFailed && chat != null && chat.IsOpen)
+                        || (!pickerFailed && picker != null && picker.IsOpen)
+                        || (!reportFailed && report != null && report.IsOpen);
+                    weapons.LateUpdate(ModRuntime.Network.Now, localPlayer, uiBlocking);
+                }
+                catch (Exception exception)
+                {
+                    weaponsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Weapon system failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("weapons.LateUpdate");
 
             // What the games made first: what is made here for another player is then found in the same frame.
             if (!spawnsFailed && !objectsFailed)
@@ -2857,6 +2921,19 @@ namespace SummerSync.Unity
                 }
             }
 
+            if (!weaponsFailed && weapons != null && !HostWorld.InMenu)
+            {
+                try
+                {
+                    weapons.OnGUI();
+                }
+                catch (Exception exception)
+                {
+                    weaponsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Weapon HUD failed until the main menu loads again. " + exception);
+                }
+            }
+
             if (playersFailed)
             {
                 return;
@@ -3079,6 +3156,8 @@ namespace SummerSync.Unity
             ChatInput.RadioHolding = false;
             if (radio != null) radio.Release();
             if (pee != null) pee.Dispose();
+            if (weapons != null) weapons.Dispose();
+            if (maybach != null) maybach.Dispose();
             ReleaseOptimizer();
             if (report != null)
             {

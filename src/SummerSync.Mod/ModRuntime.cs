@@ -262,6 +262,74 @@ namespace SummerSync.Unity
         /// <summary>The key that opens the bug report's window; null before the settings exist.</summary>
         public static SettingsKeybind ReportKey { get; set; }
 
+        private static SettingsCheckBox gunsEnabled;
+
+        /// <summary>Whether the custom animated weapons system is enabled (on unless switched off in mod settings).</summary>
+        public static bool GunsEnabled
+        {
+            get { return gunsEnabled == null || gunsEnabled.GetValue(); }
+        }
+
+        public static void UseGunsSetting(SettingsCheckBox setting)
+        {
+            gunsEnabled = setting;
+        }
+
+        public static SettingsKeybind GunToggleKey { get; set; }
+        public static SettingsKeybind GunReloadKey { get; set; }
+        public static SettingsKeybind GunCycleKey { get; set; }
+
+        private static SettingsDropDownList maybachPaint;
+        private static SettingsText maybachStatus;
+
+        public static event Action MaybachSpawnRequested;
+        public static event Action MaybachTeleportRequested;
+        public static event Action MaybachDespawnRequested;
+        public static event Action MaybachPaintChanged;
+
+        public static int MaybachPaintIndex
+        {
+            get { return maybachPaint == null ? 0 : maybachPaint.GetSelectedItemIndex(); }
+        }
+
+        public static void UseMaybachSettings(SettingsDropDownList paint, SettingsText status)
+        {
+            maybachPaint = paint;
+            maybachStatus = status;
+        }
+
+        public static void SetMaybachStatus(string message)
+        {
+            if (maybachStatus != null)
+            {
+                maybachStatus.SetValue(message ?? string.Empty);
+            }
+        }
+
+        public static void RequestMaybachSpawn()
+        {
+            Action handler = MaybachSpawnRequested;
+            if (handler != null) handler();
+        }
+
+        public static void RequestMaybachTeleport()
+        {
+            Action handler = MaybachTeleportRequested;
+            if (handler != null) handler();
+        }
+
+        public static void RequestMaybachDespawn()
+        {
+            Action handler = MaybachDespawnRequested;
+            if (handler != null) handler();
+        }
+
+        public static void NotifyMaybachPaintChanged()
+        {
+            Action handler = MaybachPaintChanged;
+            if (handler != null) handler();
+        }
+
         /// <summary>The log file this copy of the game writes ("SummerSync.log", or "SummerSync.2.log" for a second copy); null without one.</summary>
         public static string LogPath
         {

@@ -1,0 +1,950 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using SummerSync.Core.Logging;
+using SummerSync.Core.Net;
+using SummerSync.Core.Weapons;
+using SummerSync.Core.World;
+using SummerSync.Unity.Assets;
+using SummerSync.Unity.Players;
+using SummerSync.Unity.Vehicles;
+using UnityEngine;
+
+namespace SummerSync.Unity.Weapons
+{
+    /// <summary>
+    /// Full MSC-styled animated weapons system:
+    /// - 5 Blender-modeled guns: Pistol, SMG, Pump Shotgun, RK-62 Rifle, RPG-7 Launcher
+    /// - Loaded magazine count with infinite reserve ammo (R to reload, auto-reload on empty click)
+    /// - Raycast bullet ballistics with tracers, sparks, physics impulses + flying RPG-7 rockets & explosions
+    /// - Multiplayer sync via TallyReplication ("gun/&lt;playerId&gt;") so everyone sees &amp; hears each other's guns
+    /// </summary>
+    internal sealed class WeaponSystem
+    {
+        private readonly Logger log;
+        private readonly NetworkManager manager;
+        private readonly PlayerPresenter players;
+        private readonly VehiclePresenter vehicles;
+        private readonly WeaponLoadout loadout = new WeaponLoadout();
+
+        private readonly List<TracerFx> tracers = new List<TracerFx>();
+        private readonly List<RocketProjectile> rockets = new List<RocketProjectile>();
+        private readonly List<ExplosionFx> explosions = new List<ExplosionFx>();
+        private readonly Dictionary<byte, RemoteGun> remoteGuns = new Dictionary<byte, RemoteGun>();
+        private readonly Dictionary<byte, WeaponWireState> remoteStates = new Dictionary<byte, WeaponWireState>();
+        private readonly List<byte> staleRemotes = new List<byte>();
+
+        private TallyReplication currentTallies;
+        private WeaponRig localRig;
+        private Camera attachedCamera;
+        private AudioSource localAudio;
+        private Vector3 lastPlayerPos;
+        private bool hasLastPlayerPos;
+        private double nextNetworkPublish;
+        private WeaponId lastPublishedWeapon = WeaponId.None;
+        private int lastPublishedShot = -1;
+        private bool lastPublishedReload;
+        private float dryFireBannerTimer;
+        private string statusBanner;
+        private float statusBannerTimer;
+
+        private GUIStyle hudBoxStyle;
+        private GUIStyle hudTitleStyle;
+        private GUIStyle hudAmmoStyle;
+        private GUIStyle hudSubStyle;
+        private GUIStyle hudSlotStyle;
+        private GUIStyle hudSlotActiveStyle;
+        private Texture2D darkTex;
+        private Texture2D amberTex;
+        private Texture2D whiteTex;
+
+        private sealed class TracerFx
+        {
+            public GameObject Go;
+            public float Age;
+            public float Life;
+        }
+
+        private sealed class RocketProjectile
+        {
+            public GameObject Go;
+            public Vector3 Velocity;
+            public float Age;
+            public bool DealsPhysics;
+            public float SmokeTimer;
+        }
+
+        private sealed class ExplosionFx
+        {
+            public GameObject Sphere;
+            public Light Light;
+            public float Age;
+            public float Duration;
+        }
+
+        private sealed class RemoteGun
+        {
+            public WeaponRig Rig;
+            public AudioSource Audio;
+            public int LastShotSeq;
+            public float ReloadTimer;
+            public float ReloadDuration;
+        }
+
+        public WeaponSystem(Logger log, NetworkManager manager, PlayerPresenter players, VehiclePresenter vehicles)
+        {
+            this.log = log;
+            this.manager = manager;
+            this.players = players;
+            this.vehicles = vehicles;
+        }
+
+        public void LateUpdate(double now, Transform localPlayer, bool blockInput)
+        {
+            SyncTallySubscription();
+
+            float dt = Time.deltaTime;
+            UpdateTracers(dt);
+            UpdateRockets(dt);
+            UpdateExplosions(dt);
+            if (dryFireBannerTimer > 0f) dryFireBannerTimer -= dt;
+            if (statusBannerTimer > 0f) statusBannerTimer -= dt;
+
+            if (localPlayer == null)
+            {
+                DestroyLocalRig();
+                DestroyRemoteGuns();
+                hasLastPlayerPos = false;
+                return;
+            }
+
+            bool gunsAllowed = ModRuntime.GunsEnabled;
+            bool inVehicle = IsDriving(localPlayer);
+            if (!gunsAllowed || inVehicle)
+            {
+                if (loadout.IsEquipped)
+                {
+                    loadout.Select(WeaponId.None);
+                    PublishLocalState(now, Vector3.forward, true);
+                }
+            }
+
+            Camera cam = FindFirstPersonCamera(localPlayer);
+            EnsureLocalRig(cam);
+
+            if (gunsAllowed && !inVehicle && !blockInput && !Cursor.visible)
+            {
+                HandleLocalInput(now, cam);
+            }
+
+            bool reloadFinished = loadout.Tick(dt);
+            if (reloadFinished)
+            {
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+            }
+
+            float moveSpeed = 0f;
+            if (hasLastPlayerPos && dt > 0.0001f)
+            {
+                Vector3 delta = localPlayer.position - lastPlayerPos;
+                delta.y = 0f;
+                moveSpeed = delta.magnitude / dt;
+            }
+            lastPlayerPos = localPlayer.position;
+            hasLastPlayerPos = true;
+
+            if (localRig != null && localRig.IsAlive)
+            {
+                localRig.SetWeapon(loadout.Active);
+                bool aiming = loadout.IsEquipped && !blockInput && !Cursor.visible && Input.GetMouseButton(1);
+                localRig.UpdateAnimation(
+                    dt,
+                    loadout.ActiveSpec,
+                    aiming,
+                    loadout.IsReloading,
+                    loadout.ReloadProgress,
+                    loadout.LoadedAmmo,
+                    moveSpeed,
+                    Input.GetAxisRaw("Mouse X"),
+                    Input.GetAxisRaw("Mouse Y"),
+                    localAudio);
+            }
+
+            if (now >= nextNetworkPublish)
+            {
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, false);
+            }
+
+            UpdateRemoteGuns(dt);
+        }
+
+        private void HandleLocalInput(double now, Camera cam)
+        {
+            if (ModRuntime.GunToggleKey != null && ModRuntime.GunToggleKey.GetKeybindDown())
+            {
+                loadout.ToggleEquip();
+                ShowBanner(loadout.IsEquipped ? loadout.ActiveSpec.Name : "Holstered");
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+            }
+
+            if (ModRuntime.GunCycleKey != null && ModRuntime.GunCycleKey.GetKeybindDown())
+            {
+                loadout.Cycle(1);
+                if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+            }
+
+            if (Input.GetKeyDown(KeyCode.Alpha5)) { SelectAndAnnounce(WeaponId.Pistol, now, cam); }
+            else if (Input.GetKeyDown(KeyCode.Alpha6)) { SelectAndAnnounce(WeaponId.Smg, now, cam); }
+            else if (Input.GetKeyDown(KeyCode.Alpha7)) { SelectAndAnnounce(WeaponId.Shotgun, now, cam); }
+            else if (Input.GetKeyDown(KeyCode.Alpha8)) { SelectAndAnnounce(WeaponId.Rifle, now, cam); }
+            else if (Input.GetKeyDown(KeyCode.Alpha9)) { SelectAndAnnounce(WeaponId.Rpg, now, cam); }
+
+            if (!loadout.IsEquipped)
+            {
+                return;
+            }
+
+            float wheel = Input.GetAxis("Mouse ScrollWheel");
+            if (wheel > 0.05f)
+            {
+                loadout.Cycle(1);
+                if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+            }
+            else if (wheel < -0.05f)
+            {
+                loadout.Cycle(-1);
+                if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
+                PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+            }
+
+            if (ModRuntime.GunReloadKey != null && ModRuntime.GunReloadKey.GetKeybindDown())
+            {
+                if (loadout.StartReload())
+                {
+                    PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+                }
+            }
+
+            bool down = Input.GetMouseButtonDown(0);
+            bool held = Input.GetMouseButton(0);
+            WeaponFireOutcome outcome = loadout.TryFire(held, down);
+            if (outcome == WeaponFireOutcome.Fired)
+            {
+                FireLocalWeapon(now, cam);
+            }
+            else if (outcome == WeaponFireOutcome.DryFire)
+            {
+                if (localAudio != null)
+                {
+                    localAudio.PlayOneShot(WeaponAudio.DryClick, 0.8f);
+                }
+
+                dryFireBannerTimer = 1.1f;
+                // Auto-start reload when pulling the trigger on an empty mag.
+                if (loadout.StartReload())
+                {
+                    PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+                }
+            }
+        }
+
+        private void SelectAndAnnounce(WeaponId id, double now, Camera cam)
+        {
+            if (loadout.Active == id)
+            {
+                loadout.Select(WeaponId.None);
+                ShowBanner("Holstered");
+            }
+            else
+            {
+                loadout.Select(id);
+                if (loadout.ActiveSpec != null) ShowBanner(loadout.ActiveSpec.Name);
+            }
+
+            PublishLocalState(now, cam != null ? cam.transform.forward : Vector3.forward, true);
+        }
+
+        private void FireLocalWeapon(double now, Camera cam)
+        {
+            WeaponSpec spec = loadout.ActiveSpec;
+            if (spec == null) return;
+
+            if (localRig != null)
+            {
+                localRig.TriggerShot(spec);
+            }
+
+            if (localAudio != null)
+            {
+                localAudio.pitch = UnityEngine.Random.Range(0.95f, 1.05f);
+                localAudio.PlayOneShot(WeaponAudio.ShotFor(spec.Id), spec.IsExplosive ? 1.0f : 0.85f);
+            }
+
+            Vector3 aimOrigin = cam != null ? cam.transform.position : (localRig != null ? localRig.MuzzleWorldPosition : Vector3.zero);
+            Vector3 aimDir = cam != null ? cam.transform.forward : (localRig != null ? localRig.MuzzleWorldForward : Vector3.forward);
+            Vector3 muzzle = localRig != null ? localRig.MuzzleWorldPosition : (aimOrigin + aimDir * 0.4f);
+
+            if (spec.IsExplosive)
+            {
+                SpawnRocket(muzzle + aimDir * 0.25f, aimDir, spec, true);
+            }
+            else
+            {
+                FireRaycastPellets(aimOrigin, aimDir, muzzle, spec, true);
+            }
+
+            PublishLocalState(now, aimDir, true);
+        }
+
+        private void FireRaycastPellets(Vector3 origin, Vector3 dir, Vector3 muzzle, WeaponSpec spec, bool applyPhysics)
+        {
+            int pellets = Math.Max(1, spec.Pellets);
+            for (int i = 0; i < pellets; i++)
+            {
+                Vector3 shotDir = ApplySpread(dir, spec.SpreadDegrees);
+                Vector3 end = origin + shotDir * spec.Range;
+
+                RaycastHit hit;
+                if (Physics.Raycast(origin + shotDir * 0.28f, shotDir, out hit, spec.Range))
+                {
+                    end = hit.point;
+                    SpawnImpactSpark(hit.point, hit.normal);
+                    if (applyPhysics && hit.rigidbody != null && !hit.rigidbody.isKinematic)
+                    {
+                        hit.rigidbody.AddForceAtPosition(shotDir * spec.HitImpulse, hit.point, ForceMode.Impulse);
+                    }
+                }
+
+                SpawnTracer(muzzle, end, spec.RedShell);
+            }
+        }
+
+        private static Vector3 ApplySpread(Vector3 forward, float spreadDegrees)
+        {
+            if (spreadDegrees <= 0.001f) return forward.normalized;
+            float yaw = UnityEngine.Random.Range(-spreadDegrees, spreadDegrees);
+            float pitch = UnityEngine.Random.Range(-spreadDegrees, spreadDegrees);
+            return (Quaternion.Euler(pitch, yaw, 0f) * forward).normalized;
+        }
+
+        private void SpawnTracer(Vector3 start, Vector3 end, bool shotgunPellet)
+        {
+            Vector3 diff = end - start;
+            float dist = diff.magnitude;
+            if (dist < 0.2f) return;
+
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = "BulletTracer";
+            Collider col = go.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+
+            float len = Mathf.Min(dist, shotgunPellet ? 6f : 14f);
+            go.transform.position = start + diff.normalized * (len * 0.5f + 0.1f);
+            go.transform.rotation = Quaternion.LookRotation(diff.normalized);
+            go.transform.localScale = new Vector3(0.012f, 0.012f, len);
+
+            Material mat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 224, 130, 255));
+            go.GetComponent<Renderer>().material = mat;
+
+            tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.055f });
+        }
+
+        private void SpawnImpactSpark(Vector3 point, Vector3 normal)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = "BulletSpark";
+            Collider col = go.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+
+            go.transform.position = point + normal * 0.03f;
+            go.transform.rotation = UnityEngine.Random.rotation;
+            go.transform.localScale = new Vector3(0.09f, 0.09f, 0.09f);
+
+            Material mat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 195, 90, 255));
+            go.GetComponent<Renderer>().material = mat;
+
+            tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.09f });
+        }
+
+        private void SpawnRocket(Vector3 start, Vector3 dir, WeaponSpec spec, bool dealsPhysics)
+        {
+            var go = new GameObject("RpgRocket");
+            go.transform.position = start;
+            go.transform.rotation = Quaternion.LookRotation(dir.normalized);
+
+            GameObject body = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Collider c1 = body.GetComponent<Collider>();
+            if (c1 != null) UnityEngine.Object.Destroy(c1);
+            body.transform.parent = go.transform;
+            body.transform.localPosition = Vector3.zero;
+            body.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            body.transform.localScale = new Vector3(0.085f, 0.24f, 0.085f);
+            body.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.MatteMetal, new Color32(72, 86, 56, 255));
+
+            GameObject flame = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Collider c2 = flame.GetComponent<Collider>();
+            if (c2 != null) UnityEngine.Object.Destroy(c2);
+            flame.transform.parent = go.transform;
+            flame.transform.localPosition = new Vector3(0f, 0f, -0.26f);
+            flame.transform.localScale = new Vector3(0.11f, 0.11f, 0.22f);
+            flame.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 175, 55, 255));
+
+            rockets.Add(new RocketProjectile
+            {
+                Go = go,
+                Velocity = dir.normalized * spec.ProjectileSpeed,
+                Age = 0f,
+                DealsPhysics = dealsPhysics,
+                SmokeTimer = 0f,
+            });
+        }
+
+        private void UpdateTracers(float dt)
+        {
+            for (int i = tracers.Count - 1; i >= 0; i--)
+            {
+                TracerFx t = tracers[i];
+                t.Age += dt;
+                if (t.Go == null || t.Age >= t.Life)
+                {
+                    if (t.Go != null) UnityEngine.Object.Destroy(t.Go);
+                    tracers.RemoveAt(i);
+                }
+            }
+        }
+
+        private void UpdateRockets(float dt)
+        {
+            WeaponSpec rpg = WeaponCatalog.Get(WeaponId.Rpg);
+            for (int i = rockets.Count - 1; i >= 0; i--)
+            {
+                RocketProjectile r = rockets[i];
+                r.Age += dt;
+                if (r.Go == null || r.Age > 6.5f)
+                {
+                    if (r.Go != null) UnityEngine.Object.Destroy(r.Go);
+                    rockets.RemoveAt(i);
+                    continue;
+                }
+
+                Vector3 pos = r.Go.transform.position;
+                r.Velocity.y -= 2.2f * dt;
+                Vector3 step = r.Velocity * dt;
+                float dist = step.magnitude;
+
+                RaycastHit hit;
+                if (dist > 0.001f && Physics.Raycast(pos, step / dist, out hit, dist + 0.15f))
+                {
+                    DetonateRocket(hit.point, rpg, r.DealsPhysics);
+                    UnityEngine.Object.Destroy(r.Go);
+                    rockets.RemoveAt(i);
+                    continue;
+                }
+
+                r.Go.transform.position = pos + step;
+                if (r.Velocity.sqrMagnitude > 0.1f)
+                {
+                    r.Go.transform.rotation = Quaternion.LookRotation(r.Velocity.normalized);
+                }
+
+                r.SmokeTimer -= dt;
+                if (r.SmokeTimer <= 0f)
+                {
+                    r.SmokeTimer = 0.025f;
+                    SpawnSmokePuff(pos);
+                }
+            }
+        }
+
+        private void SpawnSmokePuff(Vector3 at)
+        {
+            GameObject puff = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            puff.name = "RocketSmoke";
+            Collider col = puff.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+            puff.transform.position = at;
+            puff.transform.rotation = UnityEngine.Random.rotation;
+            puff.transform.localScale = Vector3.one * UnityEngine.Random.Range(0.14f, 0.24f);
+            puff.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.MatteMetal, new Color32(185, 182, 175, 255));
+            tracers.Add(new TracerFx { Go = puff, Age = 0f, Life = 0.35f });
+        }
+
+        private void DetonateRocket(Vector3 center, WeaponSpec rpg, bool dealsPhysics)
+        {
+            AudioSource.PlayClipAtPoint(WeaponAudio.Explosion, center, 1.0f);
+
+            GameObject fireball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            fireball.name = "RpgExplosion";
+            Collider col = fireball.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+            fireball.transform.position = center;
+            fireball.transform.localScale = Vector3.one * 0.8f;
+            fireball.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 145, 35, 255));
+
+            Light light = fireball.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(1f, 0.55f, 0.15f);
+            light.intensity = 6f;
+            light.range = 18f;
+
+            explosions.Add(new ExplosionFx { Sphere = fireball, Light = light, Age = 0f, Duration = 0.55f });
+
+            if (dealsPhysics && rpg != null)
+            {
+                Collider[] cols = Physics.OverlapSphere(center, rpg.BlastRadius);
+                var pushed = new HashSet<Rigidbody>();
+                for (int i = 0; i < cols.Length; i++)
+                {
+                    Rigidbody rb = cols[i] == null ? null : cols[i].attachedRigidbody;
+                    if (rb == null || rb.isKinematic || !pushed.Add(rb))
+                    {
+                        continue;
+                    }
+
+                    rb.AddExplosionForce(rpg.BlastForce, center, rpg.BlastRadius, 1.6f, ForceMode.Impulse);
+                }
+            }
+        }
+
+        private void UpdateExplosions(float dt)
+        {
+            for (int i = explosions.Count - 1; i >= 0; i--)
+            {
+                ExplosionFx fx = explosions[i];
+                fx.Age += dt;
+                if (fx.Sphere == null || fx.Age >= fx.Duration)
+                {
+                    if (fx.Sphere != null) UnityEngine.Object.Destroy(fx.Sphere);
+                    explosions.RemoveAt(i);
+                    continue;
+                }
+
+                float u = fx.Age / fx.Duration;
+                float radius = Mathf.Lerp(1.0f, 5.8f, Mathf.Sqrt(u));
+                fx.Sphere.transform.localScale = Vector3.one * radius;
+                if (fx.Light != null)
+                {
+                    fx.Light.intensity = Mathf.Lerp(6f, 0f, u);
+                }
+            }
+        }
+
+        private void SyncTallySubscription()
+        {
+            TallyReplication tallies = manager.Tallies;
+            if (tallies == currentTallies) return;
+
+            if (currentTallies != null)
+            {
+                currentTallies.StateWanted -= OnTallyState;
+            }
+
+            currentTallies = tallies;
+            remoteStates.Clear();
+            DestroyRemoteGuns();
+            lastPublishedShot = -1;
+            lastPublishedWeapon = WeaponId.None;
+
+            if (currentTallies != null)
+            {
+                currentTallies.StateWanted += OnTallyState;
+            }
+        }
+
+        private void OnTallyState(string key, int[] values)
+        {
+            byte playerId;
+            if (!WeaponWire.TryParseKey(key, out playerId)) return;
+            if (manager.Session != null && playerId == manager.Session.LocalPlayerId) return;
+
+            WeaponWireState state;
+            if (!WeaponWire.TryDecode(values, out state)) return;
+            ApplyRemoteState(playerId, state, currentTallies != null && currentTallies.CatchingUp);
+        }
+
+        private void ApplyRemoteState(byte playerId, WeaponWireState state, bool silent)
+        {
+            remoteStates[playerId] = state;
+
+            RemoteGun gun;
+            if (silent && remoteGuns.TryGetValue(playerId, out gun))
+            {
+                gun.LastShotSeq = state.ShotSequence;
+            }
+        }
+
+        private void PublishLocalState(double now, Vector3 aimDir, bool force)
+        {
+            if (currentTallies == null || manager.Session == null || manager.Session.State != SessionState.Connected)
+            {
+                return;
+            }
+
+            bool changed = force
+                || loadout.Active != lastPublishedWeapon
+                || loadout.ShotSequence != lastPublishedShot
+                || loadout.IsReloading != lastPublishedReload;
+
+            if (!changed)
+            {
+                return;
+            }
+
+            lastPublishedWeapon = loadout.Active;
+            lastPublishedShot = loadout.ShotSequence;
+            lastPublishedReload = loadout.IsReloading;
+            nextNetworkPublish = now + 0.08;
+
+            Vector3 dir = aimDir.sqrMagnitude > 0.0001f ? aimDir.normalized : Vector3.forward;
+            int[] encoded = WeaponWire.Encode(new WeaponWireState
+            {
+                Weapon = loadout.Active,
+                ShotSequence = loadout.ShotSequence,
+                Reloading = loadout.IsReloading,
+                AimX = dir.x,
+                AimY = dir.y,
+                AimZ = dir.z,
+            });
+
+            string key = WeaponWire.KeyFor(manager.Session.LocalPlayerId);
+            currentTallies.Set(key, encoded);
+        }
+
+        private void UpdateRemoteGuns(float dt)
+        {
+            staleRemotes.Clear();
+            foreach (KeyValuePair<byte, RemoteGun> pair in remoteGuns)
+            {
+                if (!remoteStates.ContainsKey(pair.Key))
+                {
+                    staleRemotes.Add(pair.Key);
+                }
+            }
+
+            for (int i = 0; i < staleRemotes.Count; i++)
+            {
+                byte id = staleRemotes[i];
+                RemoteGun gun = remoteGuns[id];
+                if (gun.Rig != null) gun.Rig.Destroy();
+                remoteGuns.Remove(id);
+            }
+
+            foreach (KeyValuePair<byte, WeaponWireState> pair in remoteStates)
+            {
+                byte playerId = pair.Key;
+                WeaponWireState state = pair.Value;
+
+                PlayerAvatar avatar;
+                if (players == null || !players.TryGetAvatar(playerId, out avatar) || avatar == null || !avatar.IsAlive || !avatar.IsShown)
+                {
+                    continue;
+                }
+
+                RemoteGun gun;
+                if (!remoteGuns.TryGetValue(playerId, out gun) || gun.Rig == null || !gun.Rig.IsAlive)
+                {
+                    Transform mount = avatar.HeadTransform;
+                    if (mount == null) continue;
+
+                    var rig = new WeaponRig(mount, "RemoteWeapon_" + playerId, false);
+                    AudioSource src = rig.Root.gameObject.AddComponent<AudioSource>();
+                    src.playOnAwake = false;
+                    src.loop = false;
+                    src.spatialBlend = 1f;
+                    src.dopplerLevel = 0f;
+                    src.rolloffMode = AudioRolloffMode.Linear;
+                    src.minDistance = 4f;
+                    src.maxDistance = 120f;
+
+                    gun = new RemoteGun
+                    {
+                        Rig = rig,
+                        Audio = src,
+                        LastShotSeq = state.ShotSequence,
+                    };
+                    remoteGuns[playerId] = gun;
+                }
+
+                gun.Rig.SetWeapon(state.Weapon);
+                WeaponSpec spec = WeaponCatalog.Get(state.Weapon);
+
+                if (spec != null && state.ShotSequence > gun.LastShotSeq)
+                {
+                    gun.LastShotSeq = state.ShotSequence;
+                    gun.Rig.TriggerShot(spec);
+                    if (gun.Audio != null)
+                    {
+                        gun.Audio.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
+                        gun.Audio.PlayOneShot(WeaponAudio.ShotFor(spec.Id), spec.IsExplosive ? 1.0f : 0.85f);
+                    }
+
+                    Vector3 aim = new Vector3(state.AimX, state.AimY, state.AimZ);
+                    if (aim.sqrMagnitude < 0.01f) aim = gun.Rig.MuzzleWorldForward;
+                    aim.Normalize();
+                    Vector3 muzzle = gun.Rig.MuzzleWorldPosition;
+
+                    if (spec.IsExplosive)
+                    {
+                        SpawnRocket(muzzle + aim * 0.25f, aim, spec, false);
+                    }
+                    else
+                    {
+                        FireRaycastPellets(muzzle, aim, muzzle, spec, false);
+                    }
+                }
+
+                if (state.Reloading && spec != null)
+                {
+                    if (gun.ReloadDuration <= 0f)
+                    {
+                        gun.ReloadDuration = spec.ReloadDuration;
+                        gun.ReloadTimer = 0f;
+                    }
+                    gun.ReloadTimer += dt;
+                }
+                else
+                {
+                    gun.ReloadDuration = 0f;
+                    gun.ReloadTimer = 0f;
+                }
+
+                float reloadP = gun.ReloadDuration > 0f ? Mathf.Clamp01(gun.ReloadTimer / gun.ReloadDuration) : 0f;
+                gun.Rig.UpdateAnimation(dt, spec, false, state.Reloading, reloadP, 1, 0f, 0f, 0f, gun.Audio);
+            }
+        }
+
+        private void EnsureLocalRig(Camera cam)
+        {
+            if (cam == null)
+            {
+                DestroyLocalRig();
+                return;
+            }
+
+            if (localRig != null && localRig.IsAlive && attachedCamera == cam)
+            {
+                return;
+            }
+
+            DestroyLocalRig();
+            attachedCamera = cam;
+            localRig = new WeaponRig(cam.transform, "SummerSyncLocalWeapon", true);
+            localAudio = localRig.Root.gameObject.AddComponent<AudioSource>();
+            localAudio.playOnAwake = false;
+            localAudio.loop = false;
+            localAudio.spatialBlend = 0f;
+        }
+
+        private void DestroyLocalRig()
+        {
+            if (localRig != null)
+            {
+                localRig.Destroy();
+                localRig = null;
+            }
+
+            attachedCamera = null;
+            localAudio = null;
+        }
+
+        private void DestroyRemoteGuns()
+        {
+            foreach (KeyValuePair<byte, RemoteGun> pair in remoteGuns)
+            {
+                if (pair.Value.Rig != null) pair.Value.Rig.Destroy();
+            }
+
+            remoteGuns.Clear();
+        }
+
+        private bool IsDriving(Transform localPlayer)
+        {
+            if (vehicles != null)
+            {
+                Vector3 driven;
+                float speed;
+                if (vehicles.TryGetDriven(out driven, out speed))
+                {
+                    return true;
+                }
+            }
+
+            return localPlayer.parent != null && localPlayer.parent.name.IndexOf("Pivot", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static Camera FindFirstPersonCamera(Transform localPlayer)
+        {
+            if (localPlayer != null)
+            {
+                Camera childCam = localPlayer.GetComponentInChildren<Camera>();
+                if (childCam != null && childCam.enabled)
+                {
+                    return childCam;
+                }
+            }
+
+            return Camera.main;
+        }
+
+        private void ShowBanner(string text)
+        {
+            statusBanner = text;
+            statusBannerTimer = 1.8f;
+            if (log != null)
+            {
+                log.Debug(LogCategory.Player, "Weapon: " + text);
+            }
+        }
+
+        public void OnGUI()
+        {
+            if (!ModRuntime.GunsEnabled || (!loadout.IsEquipped && statusBannerTimer <= 0f))
+            {
+                return;
+            }
+
+            EnsureHudStyles();
+
+            if (loadout.IsEquipped && !Cursor.visible)
+            {
+                DrawCrosshair();
+                DrawAmmoHud();
+            }
+
+            if (statusBannerTimer > 0f && !string.IsNullOrEmpty(statusBanner))
+            {
+                float w = 220f;
+                float h = 28f;
+                var rect = new Rect((Screen.width - w) * 0.5f, Screen.height - 130f, w, h);
+                GUI.DrawTexture(rect, darkTex);
+                GUI.Label(rect, statusBanner, hudTitleStyle);
+            }
+        }
+
+        private void DrawCrosshair()
+        {
+            float cx = Screen.width * 0.5f;
+            float cy = Screen.height * 0.5f;
+            float gap = Input.GetMouseButton(1) ? 4f : 8f;
+            float len = 7f;
+            GUI.DrawTexture(new Rect(cx - gap - len, cy - 1f, len, 2f), whiteTex);
+            GUI.DrawTexture(new Rect(cx + gap, cy - 1f, len, 2f), whiteTex);
+            GUI.DrawTexture(new Rect(cx - 1f, cy - gap - len, 2f, len), whiteTex);
+            GUI.DrawTexture(new Rect(cx - 1f, cy + gap, 2f, len), whiteTex);
+        }
+
+        private void DrawAmmoHud()
+        {
+            WeaponSpec spec = loadout.ActiveSpec;
+            if (spec == null) return;
+
+            float panelW = 248f;
+            float panelH = 92f;
+            float x = Screen.width - panelW - 18f;
+            float y = Screen.height - panelH - 18f;
+
+            GUI.Box(new Rect(x, y, panelW, panelH), GUIContent.none, hudBoxStyle);
+            GUI.DrawTexture(new Rect(x, y, panelW, 3f), amberTex);
+
+            GUI.Label(new Rect(x + 10f, y + 6f, panelW - 20f, 20f), spec.Name.ToUpperInvariant(), hudTitleStyle);
+
+            string ammoText = loadout.IsReloading
+                ? "RELOADING..."
+                : (loadout.LoadedAmmo.ToString(CultureInfo.InvariantCulture) + " / \u221E");
+            GUI.Label(new Rect(x + 10f, y + 24f, panelW - 20f, 32f), ammoText, hudAmmoStyle);
+
+            if (loadout.IsReloading)
+            {
+                GUI.DrawTexture(new Rect(x + 10f, y + 57f, (panelW - 20f) * loadout.ReloadProgress, 5f), amberTex);
+            }
+            else if (dryFireBannerTimer > 0f || loadout.LoadedAmmo == 0)
+            {
+                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "PRESS R TO RELOAD", hudSubStyle);
+            }
+            else
+            {
+                GUI.Label(new Rect(x + 10f, y + 54f, panelW - 20f, 16f), "LMB FIRE  |  RMB AIM  |  R RELOAD  |  G HOLSTER", hudSubStyle);
+            }
+
+            // 5-slot weapon strip (keys 5..9 or Tab/Scroll).
+            float slotW = (panelW - 16f) / WeaponCatalog.All.Length;
+            for (int i = 0; i < WeaponCatalog.All.Length; i++)
+            {
+                WeaponSpec s = WeaponCatalog.All[i];
+                bool selected = s.Id == loadout.Active;
+                var slotRect = new Rect(x + 8f + i * slotW, y + panelH - 21f, slotW - 2f, 17f);
+                GUI.Label(slotRect, (i + 5) + ":" + s.ShortName, selected ? hudSlotActiveStyle : hudSlotStyle);
+            }
+        }
+
+        private void EnsureHudStyles()
+        {
+            if (darkTex == null)
+            {
+                darkTex = MakeSolid(new Color(0.08f, 0.08f, 0.09f, 0.80f));
+                amberTex = MakeSolid(new Color(0.92f, 0.72f, 0.14f, 0.95f));
+                whiteTex = MakeSolid(new Color(1f, 1f, 1f, 0.78f));
+            }
+
+            if (hudBoxStyle == null)
+            {
+                hudBoxStyle = new GUIStyle();
+                hudBoxStyle.normal.background = darkTex;
+
+                hudTitleStyle = new GUIStyle(GUI.skin.label);
+                hudTitleStyle.fontSize = 12;
+                hudTitleStyle.fontStyle = FontStyle.Bold;
+                hudTitleStyle.alignment = TextAnchor.MiddleCenter;
+                hudTitleStyle.normal.textColor = new Color(0.96f, 0.82f, 0.25f);
+
+                hudAmmoStyle = new GUIStyle(GUI.skin.label);
+                hudAmmoStyle.fontSize = 24;
+                hudAmmoStyle.fontStyle = FontStyle.Bold;
+                hudAmmoStyle.alignment = TextAnchor.MiddleLeft;
+                hudAmmoStyle.normal.textColor = Color.white;
+
+                hudSubStyle = new GUIStyle(GUI.skin.label);
+                hudSubStyle.fontSize = 9;
+                hudSubStyle.alignment = TextAnchor.MiddleLeft;
+                hudSubStyle.normal.textColor = new Color(0.78f, 0.78f, 0.78f);
+
+                hudSlotStyle = new GUIStyle(GUI.skin.label);
+                hudSlotStyle.fontSize = 9;
+                hudSlotStyle.alignment = TextAnchor.MiddleCenter;
+                hudSlotStyle.normal.textColor = new Color(0.65f, 0.65f, 0.65f);
+
+                hudSlotActiveStyle = new GUIStyle(hudSlotStyle);
+                hudSlotActiveStyle.fontStyle = FontStyle.Bold;
+                hudSlotActiveStyle.normal.textColor = new Color(0.98f, 0.84f, 0.25f);
+            }
+        }
+
+        private static Texture2D MakeSolid(Color color)
+        {
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, color);
+            tex.Apply();
+            return tex;
+        }
+
+        public void Dispose()
+        {
+            if (currentTallies != null)
+            {
+                currentTallies.StateWanted -= OnTallyState;
+                currentTallies = null;
+            }
+
+            DestroyLocalRig();
+            DestroyRemoteGuns();
+            for (int i = 0; i < tracers.Count; i++) if (tracers[i].Go != null) UnityEngine.Object.Destroy(tracers[i].Go);
+            for (int i = 0; i < rockets.Count; i++) if (rockets[i].Go != null) UnityEngine.Object.Destroy(rockets[i].Go);
+            for (int i = 0; i < explosions.Count; i++) if (explosions[i].Sphere != null) UnityEngine.Object.Destroy(explosions[i].Sphere);
+            tracers.Clear();
+            rockets.Clear();
+            explosions.Clear();
+        }
+    }
+}

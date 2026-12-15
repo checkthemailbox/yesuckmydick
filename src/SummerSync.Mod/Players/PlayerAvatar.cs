@@ -79,6 +79,12 @@ namespace SummerSync.Unity.Players
             get { return root != null && root.activeSelf; }
         }
 
+        /// <summary>The head transform aligned with the player's eye position and pitch/yaw look direction.</summary>
+        public Transform HeadTransform
+        {
+            get { return head; }
+        }
+
         /// <summary>The player wears a helmet, as their last pose says.</summary>
         public bool Helmeted { get; private set; }
 
