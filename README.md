@@ -34,7 +34,9 @@ In MSCLoader's SummerSync mod settings you can adjust pee **length**,
 `Circle`, `Square`, or `Custom image`). Click **Upload custom pee image...**
 to pick any PNG or JPG from your computer; SummerSync automatically resizes it
 to `64x64`, switches to `Custom image`, saves it, and syncs all pee settings
-and custom images to everyone in the session.
+and custom images to everyone in the session. On Linux / Proton / GE-Proton,
+the picker defaults to your Linux home/Pictures folder and pasted Linux paths
+(`/home/...` or `~/...`) work automatically.
 
 ## Multiplayer chat
 

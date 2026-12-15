@@ -29,6 +29,7 @@ namespace SummerSync.Unity.Players
         private readonly NetworkManager manager;
         private readonly string folder;
         private readonly string importFolder;
+        private readonly string dataPath;
         private readonly Dictionary<byte, PeeStyle> styles = new Dictionary<byte, PeeStyle>();
         private readonly Dictionary<ulong, Texture2D> remoteTextures = new Dictionary<ulong, Texture2D>();
         private readonly object uploadLock = new object();
@@ -57,6 +58,7 @@ namespace SummerSync.Unity.Players
             this.log = log;
             this.manager = manager;
             folder = settingsFolder;
+            dataPath = Application.dataPath;
             importFolder = string.IsNullOrEmpty(folder) ? null : Path.Combine(folder, ImportFolderName);
             if (!string.IsNullOrEmpty(importFolder))
             {
@@ -259,25 +261,10 @@ namespace SummerSync.Unity.Players
 
         private void OnUploadRequested()
         {
-            string initialDir = null;
-            if (!string.IsNullOrEmpty(importFolder) && Directory.Exists(importFolder) && HasAnyImage(importFolder))
+            string initialDir = FilePicker.DefaultBrowseDirectory(dataPath, importFolder);
+            if (!FilePicker.IsLinuxOrProton() && !string.IsNullOrEmpty(importFolder) && Directory.Exists(importFolder) && HasAnyImage(importFolder))
             {
                 initialDir = importFolder;
-            }
-            else
-            {
-                try
-                {
-                    initialDir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-                }
-                catch (Exception)
-                {
-                }
-
-                if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
-                {
-                    initialDir = importFolder;
-                }
             }
 
             bool opened = FilePicker.OpenImage(
@@ -461,6 +448,7 @@ namespace SummerSync.Unity.Players
 
         private string ResolveImagePath(string settingValue)
         {
+            settingValue = FilePicker.NormalizeUserPath(settingValue, dataPath);
             if (!string.IsNullOrEmpty(settingValue))
             {
                 if (Path.IsPathRooted(settingValue))

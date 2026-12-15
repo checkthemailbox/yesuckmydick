@@ -7,7 +7,8 @@ namespace SummerSync.Unity.Players
 {
     /// <summary>
     /// Opens the OS file picker on a background STA thread using Win32 GetOpenFileNameW (supported on Windows and
-    /// Wine/Proton) without blocking Unity's main thread or altering the working directory.
+    /// Wine/Proton/GE-Proton) without blocking Unity's main thread or altering the working directory, and resolves
+    /// default Linux user paths when running under Proton/Wine.
     /// </summary>
     internal static class FilePicker
     {
@@ -55,6 +56,260 @@ namespace SummerSync.Unity.Players
         [DllImport("comdlg32.dll")]
         private static extern int CommDlgExtendedError();
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandleW(string lpModuleName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+
+        public static bool IsPureUnix
+        {
+            get
+            {
+                int platform = (int)Environment.OSVersion.Platform;
+                return platform == 4 || platform == 6 || platform == 128;
+            }
+        }
+
+        public static bool IsLinuxOrProton()
+        {
+            if (IsPureUnix)
+            {
+                return true;
+            }
+
+            try
+            {
+                IntPtr ntdll = GetModuleHandleW("ntdll.dll");
+                if (ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero)
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            string[] envVars =
+            {
+                "STEAM_COMPAT_DATA_PATH",
+                "WINEPREFIX",
+                "PROTON_VERSION",
+                "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                "WINEFSYNC",
+                "WINEESYNC",
+            };
+            for (int i = 0; i < envVars.Length; i++)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(envVars[i])))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            try
+            {
+                return Directory.Exists(@"Z:\home") && Directory.Exists(@"Z:\usr");
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public static string FindLinuxHomeInWine(string dataPath)
+        {
+            try
+            {
+                string home = Environment.GetEnvironmentVariable("HOME");
+                if (!string.IsNullOrEmpty(home) && home.StartsWith("/", StringComparison.Ordinal))
+                {
+                    string mapped = ToWineZPath(home);
+                    if (Directory.Exists(mapped))
+                    {
+                        return mapped;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            string[] pathHints =
+            {
+                dataPath,
+                SafeEnv("STEAM_COMPAT_DATA_PATH"),
+                SafeEnv("WINEPREFIX"),
+            };
+            for (int i = 0; i < pathHints.Length; i++)
+            {
+                string home = ExtractWineHomePrefix(pathHints[i]);
+                if (home != null && Directory.Exists(home))
+                {
+                    return home;
+                }
+            }
+
+            string[] userVars = { "USER", "LOGNAME", "USERNAME" };
+            for (int i = 0; i < userVars.Length; i++)
+            {
+                string user = SafeEnv(userVars[i]);
+                if (string.IsNullOrEmpty(user)
+                    || string.Equals(user, "steamuser", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(user, "root", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string candidate = @"Z:\home\" + user;
+                if (SafeDirExists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            try
+            {
+                if (Directory.Exists(@"Z:\home"))
+                {
+                    string[] dirs = Directory.GetDirectories(@"Z:\home");
+                    for (int i = 0; i < dirs.Length; i++)
+                    {
+                        string name = Path.GetFileName(dirs[i]);
+                        if (!string.Equals(name, "steamuser", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(name, "lost+found", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return dirs[i];
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
+        }
+
+        public static string DefaultBrowseDirectory(string dataPath, string fallbackFolder)
+        {
+            if (IsLinuxOrProton())
+            {
+                if (IsPureUnix)
+                {
+                    string home = SafeEnv("HOME");
+                    if (!string.IsNullOrEmpty(home))
+                    {
+                        string[] sub = { "Pictures", "Downloads", "Desktop" };
+                        for (int i = 0; i < sub.Length; i++)
+                        {
+                            string candidate = Path.Combine(home, sub[i]);
+                            if (SafeDirExists(candidate)) return candidate;
+                        }
+
+                        if (SafeDirExists(home)) return home;
+                    }
+                }
+                else
+                {
+                    string linuxHome = FindLinuxHomeInWine(dataPath);
+                    if (!string.IsNullOrEmpty(linuxHome))
+                    {
+                        string xdgPictures = ReadXdgPicturesDir(linuxHome);
+                        if (!string.IsNullOrEmpty(xdgPictures) && SafeDirExists(xdgPictures))
+                        {
+                            return xdgPictures;
+                        }
+
+                        string[] sub = { "Pictures", "Downloads", "Desktop" };
+                        for (int i = 0; i < sub.Length; i++)
+                        {
+                            string candidate = Path.Combine(linuxHome, sub[i]);
+                            if (SafeDirExists(candidate)) return candidate;
+                        }
+
+                        if (SafeDirExists(linuxHome)) return linuxHome;
+                    }
+
+                    if (SafeDirExists(@"Z:\home")) return @"Z:\home";
+                }
+            }
+            else
+            {
+                try
+                {
+                    string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                    if (!string.IsNullOrEmpty(pictures) && Directory.Exists(pictures))
+                    {
+                        return pictures;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            return fallbackFolder;
+        }
+
+        public static string NormalizeUserPath(string rawPath, string dataPath)
+        {
+            if (string.IsNullOrEmpty(rawPath))
+            {
+                return string.Empty;
+            }
+
+            string path = rawPath.Trim();
+            if (path.Length >= 2 && ((path[0] == '"' && path[path.Length - 1] == '"') || (path[0] == '\'' && path[path.Length - 1] == '\'')))
+            {
+                path = path.Substring(1, path.Length - 2).Trim();
+            }
+
+            if (path.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            if (IsPureUnix)
+            {
+                if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal))
+                {
+                    string home = SafeEnv("HOME");
+                    if (!string.IsNullOrEmpty(home))
+                    {
+                        return path.Length == 1 ? home : Path.Combine(home, path.Substring(2));
+                    }
+                }
+
+                return path;
+            }
+
+            if (IsLinuxOrProton())
+            {
+                if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith(@"~\", StringComparison.Ordinal))
+                {
+                    string linuxHome = FindLinuxHomeInWine(dataPath);
+                    if (!string.IsNullOrEmpty(linuxHome))
+                    {
+                        if (path.Length == 1) return linuxHome;
+                        return Path.Combine(linuxHome, path.Substring(2).Replace('/', '\\'));
+                    }
+                }
+                else if (path.StartsWith("/", StringComparison.Ordinal))
+                {
+                    return ToWineZPath(path);
+                }
+            }
+
+            return path;
+        }
+
         public static bool OpenImage(string initialDirectory, Action<string> onSelected, Action<string> onFailed)
         {
             if (Interlocked.CompareExchange(ref open, 1, 0) != 0)
@@ -77,6 +332,113 @@ namespace SummerSync.Unity.Players
 
             thread.Start();
             return true;
+        }
+
+        private static string SafeEnv(string name)
+        {
+            try
+            {
+                return Environment.GetEnvironmentVariable(name);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static bool SafeDirExists(string path)
+        {
+            try
+            {
+                return !string.IsNullOrEmpty(path) && Directory.Exists(path);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static string ToWineZPath(string unixPath)
+        {
+            return "Z:" + unixPath.Replace('/', '\\');
+        }
+
+        private static string ExtractWineHomePrefix(string rawHint)
+        {
+            if (string.IsNullOrEmpty(rawHint))
+            {
+                return null;
+            }
+
+            string normalized = rawHint.StartsWith("/", StringComparison.Ordinal) ? ToWineZPath(rawHint) : rawHint.Replace('/', '\\');
+            int idx = normalized.IndexOf(@"\home\", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return null;
+            }
+
+            int start = idx + 6;
+            if (start >= normalized.Length)
+            {
+                return null;
+            }
+
+            int end = normalized.IndexOf('\\', start);
+            string user = end < 0 ? normalized.Substring(start) : normalized.Substring(start, end - start);
+            if (string.IsNullOrEmpty(user) || string.Equals(user, "steamuser", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return @"Z:\home\" + user;
+        }
+
+        private static string ReadXdgPicturesDir(string linuxHome)
+        {
+            try
+            {
+                string dirsFile = Path.Combine(Path.Combine(linuxHome, ".config"), "user-dirs.dirs");
+                if (!File.Exists(dirsFile))
+                {
+                    return null;
+                }
+
+                string[] lines = File.ReadAllLines(dirsFile);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line[0] == '#' || !line.StartsWith("XDG_PICTURES_DIR=", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    string val = line.Substring("XDG_PICTURES_DIR=".Length).Trim();
+                    if (val.Length >= 2 && val[0] == '"' && val[val.Length - 1] == '"')
+                    {
+                        val = val.Substring(1, val.Length - 2);
+                    }
+
+                    if (val.StartsWith("$HOME/", StringComparison.Ordinal))
+                    {
+                        return Path.Combine(linuxHome, val.Substring(6).Replace('/', '\\'));
+                    }
+
+                    if (val == "$HOME")
+                    {
+                        return linuxHome;
+                    }
+
+                    if (val.StartsWith("/", StringComparison.Ordinal))
+                    {
+                        return ToWineZPath(val);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
         }
 
         private static void RunDialog(string initialDirectory, Action<string> onSelected, Action<string> onFailed)

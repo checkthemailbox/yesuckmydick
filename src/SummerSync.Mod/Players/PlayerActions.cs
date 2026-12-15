@@ -153,6 +153,12 @@ namespace SummerSync.Unity.Players
 
         public float BaseMaxParticleSize { get; private set; }
 
+        public int BaseUvAnimationXTile { get; private set; }
+
+        public int BaseUvAnimationYTile { get; private set; }
+
+        public float BaseUvAnimationCycles { get; private set; }
+
         public Texture BaseTexture { get; private set; }
 
         public float BaseTintAlpha { get; private set; }
@@ -180,6 +186,9 @@ namespace SummerSync.Unity.Players
             BaseLocalVelocity = new Vector3(0f, -8f, 0f);
             BaseWorldVelocity = Vector3.zero;
             BaseMaxParticleSize = 0.3f;
+            BaseUvAnimationXTile = 4;
+            BaseUvAnimationYTile = 4;
+            BaseUvAnimationCycles = 1f;
             BaseTintAlpha = 0.318f;
             BaseAlphas = DefaultAlphas;
             if (emitter == null)
@@ -211,6 +220,9 @@ namespace SummerSync.Unity.Players
             if (pr != null)
             {
                 if (pr.maxParticleSize > 0f) BaseMaxParticleSize = pr.maxParticleSize;
+                BaseUvAnimationXTile = pr.uvAnimationXTile > 0 ? pr.uvAnimationXTile : 1;
+                BaseUvAnimationYTile = pr.uvAnimationYTile > 0 ? pr.uvAnimationYTile : 1;
+                BaseUvAnimationCycles = pr.uvAnimationCycles > 0f ? pr.uvAnimationCycles : 1f;
                 Material shared = pr.sharedMaterial;
                 if (shared != null)
                 {
@@ -248,6 +260,9 @@ namespace SummerSync.Unity.Players
             Vector3 baseLocalVel = actions != null && actions.BaseLocalVelocity.sqrMagnitude > 0.0001f ? actions.BaseLocalVelocity : new Vector3(0f, -8f, 0f);
             Vector3 baseWorldVel = actions != null ? actions.BaseWorldVelocity : Vector3.zero;
             float baseMaxParticleSize = actions != null && actions.BaseMaxParticleSize > 0f ? actions.BaseMaxParticleSize : 0.3f;
+            int baseUvX = actions != null && actions.BaseUvAnimationXTile > 0 ? actions.BaseUvAnimationXTile : 4;
+            int baseUvY = actions != null && actions.BaseUvAnimationYTile > 0 ? actions.BaseUvAnimationYTile : 4;
+            float baseUvCycles = actions != null && actions.BaseUvAnimationCycles > 0f ? actions.BaseUvAnimationCycles : 1f;
             Texture baseTexture = actions != null ? actions.BaseTexture : null;
             float baseTintAlpha = actions != null && actions.BaseTintAlpha > 0f ? actions.BaseTintAlpha : 0.318f;
             float[] baseAlphas = actions != null && actions.BaseAlphas != null && actions.BaseAlphas.Length > 0 ? actions.BaseAlphas : DefaultAlphas;
@@ -305,17 +320,30 @@ namespace SummerSync.Unity.Players
                 }
             }
 
+            bool useCustomTexture = style.Shape != PeeShape.Default && shapeTexture != null;
             ParticleRenderer pr = emitter.GetComponent<ParticleRenderer>();
             if (pr != null)
             {
                 pr.maxParticleSize = Mathf.Clamp(Mathf.Max(baseMaxParticleSize, 0.28f * thick * (hasCustom ? 2f : 1f)), 0.3f, 2f);
+                if (useCustomTexture)
+                {
+                    pr.uvAnimationXTile = 1;
+                    pr.uvAnimationYTile = 1;
+                    pr.uvAnimationCycles = 1f;
+                }
+                else
+                {
+                    pr.uvAnimationXTile = baseUvX;
+                    pr.uvAnimationYTile = baseUvY;
+                    pr.uvAnimationCycles = baseUvCycles;
+                }
             }
 
             Renderer renderer = emitter.GetComponent<Renderer>();
             if (renderer != null && renderer.material != null)
             {
                 Material mat = renderer.material;
-                if (style.Shape == PeeShape.Default || shapeTexture == null)
+                if (!useCustomTexture)
                 {
                     if (baseTexture != null)
                     {
@@ -325,6 +353,8 @@ namespace SummerSync.Unity.Players
                 else
                 {
                     mat.mainTexture = shapeTexture;
+                    mat.mainTextureScale = Vector2.one;
+                    mat.mainTextureOffset = Vector2.zero;
                 }
 
                 float tintAlpha = hasCustom
