@@ -301,6 +301,42 @@ public class ObjectReplicationTests
     }
 
     [Fact]
+    public void Guest_can_drive_and_hand_the_van_to_a_second_guest()
+    {
+        var net = new SessionNet();
+        var van = ("van", BodyPose.At(0, 0, 0));
+        var host = new FakeWorld(net.Host, van);
+        var first = new FakeWorld(net.AddClient("First"), van);
+        var second = new FakeWorld(net.AddClient("Second"), van);
+        net.Run(1);
+
+        foreach (var driver in new[] { first, second })
+        {
+            var other = driver == first ? second : first;
+            var start = driver[0].Pose.X;
+            var since = driver.Time;
+            driver.Replication.SetHeld(driver[0].Shared);
+            driver[0].StepSeconds = 0.02;
+            driver[0].Awake = true;
+            driver[0].Path = t => BodyPose.At(start + (float)(8 * (t - since)), 0, 0);
+            net.Run(2);
+
+            Assert.Equal(BodyRole.Simulate, driver[0].Shared.Role);
+            foreach (var observer in new[] { host, other })
+            {
+                Assert.Equal(BodyRole.Follow, observer[0].Shared.Role);
+                Assert.Equal(driver.Node.Session.LocalPlayerId, observer[0].Shared.Owner);
+                Assert.True(observer[0].Pose.X > start + 12);
+            }
+
+            driver.Replication.SetHeld(null);
+            driver[0].Path = null;
+            driver[0].Awake = false;
+            net.Run(0.5);
+        }
+    }
+
+    [Fact]
     public void A_client_with_the_same_world_gets_every_object_of_the_host()
     {
         var net = new SessionNet();

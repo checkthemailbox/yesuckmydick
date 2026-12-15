@@ -1748,10 +1748,7 @@ namespace SummerSync.Unity.Vehicles
                 }
                 if (!body.useGravity) body.useGravity = true;
                 if (body.constraints != RigidbodyConstraints.None) body.constraints = RigidbodyConstraints.None;
-                CarDynamics cd = vehicle.Root != null ? vehicle.Root.GetComponent<CarDynamics>() : null;
-                if (cd != null && !cd.enabled) cd.enabled = true;
-                Axles ax = vehicle.Root != null ? vehicle.Root.GetComponent<Axles>() : null;
-                if (ax != null && !ax.enabled) ax.enabled = true;
+                vehicle.EnsureDrivingControls();
             }
 
             if (taken)
@@ -3701,16 +3698,33 @@ namespace SummerSync.Unity.Vehicles
                     controllerOff = false;
                 }
 
-                if (drivetrain != null && (drivetrainOff || !drivetrain.enabled))
+                if (drivetrain != null && (drivetrainOff || EngineRunning))
                 {
-                    drivetrainOff = false;
                     drivetrain.enabled = true;
                 }
-                else
-                {
-                    drivetrainOff = false;
-                }
+                drivetrainOff = false;
 
+                EnableRunningGear();
+
+                if (EngineRunning && drivetrain != null && drivetrain.enabled)
+                {
+                    // Its engine ran on the machine that simulated it until now. This machine's copy of the
+                    // engine stood still all that time, and with the game's physics an engine that stands
+                    // still has stalled: it is given the turn the game gives one that has just been started.
+                    drivetrain.StartEngine();
+                    log.Info(LogCategory.Vehicle, "The engine of '" + Root.name + "' was running where the vehicle was simulated until now: it goes on running here.");
+                }
+            }
+
+            public void EnsureDrivingControls()
+            {
+                if (controller != null && !controller.enabled) controller.enabled = true;
+                if (EngineRunning && drivetrain != null && !drivetrain.enabled) drivetrain.enabled = true;
+                if (Root != null && Root.gameObject.activeInHierarchy) EnableRunningGear();
+            }
+
+            private void EnableRunningGear()
+            {
                 CarDynamics dynamics = Root != null ? Root.GetComponent<CarDynamics>() : null;
                 if (dynamics != null && !dynamics.enabled)
                 {
@@ -3736,15 +3750,6 @@ namespace SummerSync.Unity.Vehicles
                             }
                         }
                     }
-                }
-
-                if (EngineRunning && drivetrain != null && drivetrain.enabled)
-                {
-                    // Its engine ran on the machine that simulated it until now. This machine's copy of the
-                    // engine stood still all that time, and with the game's physics an engine that stands
-                    // still has stalled: it is given the turn the game gives one that has just been started.
-                    drivetrain.StartEngine();
-                    log.Info(LogCategory.Vehicle, "The engine of '" + Root.name + "' was running where the vehicle was simulated until now: it goes on running here.");
                 }
             }
 
