@@ -5,6 +5,7 @@ using SummerSync.Core.Net;
 using SummerSync.Core.Players;
 using SummerSync.Core.World;
 using SummerSync.Unity.Players;
+using SummerSync.Unity.Weapons;
 using UnityEngine;
 
 namespace SummerSync.Unity.World
@@ -230,6 +231,8 @@ namespace SummerSync.Unity.World
                     continue;
                 }
 
+                StripCarriedProps(model.Root);
+
                 var hitObj = new GameObject("RoamerHitbox_" + z);
                 hitObj.transform.parent = model.Root;
                 hitObj.transform.localPosition = Vector3.zero;
@@ -431,12 +434,56 @@ namespace SummerSync.Unity.World
             }
         }
 
+        private static void StripCarriedProps(Transform root)
+        {
+            // Destroy any held bags, bottles, groceries, crates, or item props cloned with an NPC
+            // so roaming NPCs can never spawn or drop items into the world.
+            string[] propKeywords =
+            {
+                "bag", "bottle", "beer", "booze", "milk", "kilju", "sausage", "grocery", "grocer",
+                "shopping", "itemx", "clone", "box", "case", "crate", "bucket", "cig", "smoke",
+                "coffee", "cup", "can", "bread", "pizza", "chips", "juice", "yeast", "sugar",
+                "cane", "stick", "flashlight", "wallet", "watch", "prop",
+            };
+
+            Transform[] all = root.GetComponentsInChildren<Transform>(true);
+            for (int i = all.Length - 1; i >= 0; i--)
+            {
+                Transform t = all[i];
+                if (t == null || t == root) continue;
+                string lower = t.name.ToLowerInvariant();
+                if (lower == "char" || lower == "skeleton" || lower == "bodymesh" || lower.Contains("spine")
+                    || lower.Contains("pelvis") || lower.Contains("head") || lower.Contains("neck")
+                    || lower.Contains("arm") || lower.Contains("hand") || lower.Contains("leg")
+                    || lower.Contains("foot") || lower.Contains("thigh") || lower.Contains("calf")
+                    || lower.Contains("shoulder") || lower.Contains("collar") || lower.Contains("finger"))
+                {
+                    continue;
+                }
+
+                for (int k = 0; k < propKeywords.Length; k++)
+                {
+                    if (lower.Contains(propKeywords[k]))
+                    {
+                        UnityEngine.Object.Destroy(t.gameObject);
+                        break;
+                    }
+                }
+            }
+        }
+
         private void KillRoamer(Roamer r, Vector3 launchVelocity, bool publish)
         {
             r.Dead = true;
             r.Hp = 0f;
             r.RespawnTimer = RespawnDelay;
             r.DeathSeq++;
+
+            AudioClip deathClip = WeaponAudio.NpcDeath;
+            if (deathClip != null)
+            {
+                AudioSource.PlayClipAtPoint(deathClip, r.Position + Vector3.up * 1.3f, 1.0f);
+            }
 
             // Freeze walking animations and add a real Rigidbody so the NPC physically tumbles & collapses!
             Animation[] anims = r.Model.Root.GetComponentsInChildren<Animation>(true);

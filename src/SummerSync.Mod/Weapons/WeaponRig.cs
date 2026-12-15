@@ -250,7 +250,7 @@ namespace SummerSync.Unity.Weapons
 
             float speedFactor = Mathf.Clamp01(moveSpeed / 4.5f);
             swayPhase += dt * (1.8f + speedFactor * 7.2f);
-            float bobScale = (1f - adsBlend * 0.72f) * (0.003f + speedFactor * 0.011f);
+            float bobScale = (1f - adsBlend * 0.92f) * (0.003f + speedFactor * 0.010f);
             float bobX = Mathf.Cos(swayPhase) * bobScale;
             float bobY = Mathf.Abs(Mathf.Sin(swayPhase)) * bobScale * 1.15f;
 
@@ -270,8 +270,8 @@ namespace SummerSync.Unity.Weapons
 
             if (firstPerson)
             {
-                animPos.x += bobX + mouseLag.x * (1f - adsBlend * 0.6f);
-                animPos.y -= bobY - mouseLag.y * (1f - adsBlend * 0.6f);
+                animPos.x += bobX + mouseLag.x * (1f - adsBlend * 0.88f);
+                animPos.y -= bobY - mouseLag.y * (1f - adsBlend * 0.88f);
             }
 
             // Recoil kickback and muzzle flip.
@@ -518,35 +518,36 @@ namespace SummerSync.Unity.Weapons
                 vis.Muzzle = fallback;
             }
 
-            // Build realistic multi-layered 3D muzzle flash (bright white core + 3 crossed jagged orange petals).
+            // Realistic soft additive starburst muzzle flash sprites (no opaque cubes/spheres!).
             var flashRoot = new GameObject("MuzzleFlash");
             flashRoot.transform.parent = vis.Muzzle;
-            flashRoot.transform.localPosition = new Vector3(0f, 0f, 0.05f);
+            flashRoot.transform.localPosition = new Vector3(0f, 0f, 0.06f);
             flashRoot.transform.localRotation = Quaternion.identity;
 
-            Material outerFlashMat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 168, 46, 255));
-            Material coreFlashMat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 248, 210, 255));
+            Shader addShader = Shader.Find("Particles/Additive")
+                ?? Shader.Find("Legacy Shaders/Particles/Additive")
+                ?? MeshBundle.UnlitShader;
+            var flashMat = new Material(addShader);
+            flashMat.mainTexture = WeaponDestruction.MakeSparkStarTexture();
+            string cprop = flashMat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
+            flashMat.SetColor(cprop, new Color(1.0f, 0.78f, 0.28f, 0.95f));
+
             for (int f = 0; f < 3; f++)
             {
-                GameObject blade = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                blade.name = "Blade" + f;
-                Collider col = blade.GetComponent<Collider>();
+                GameObject plane = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                plane.name = "FlashPlane" + f;
+                Collider col = plane.GetComponent<Collider>();
                 if (col != null) Object.Destroy(col);
-                blade.transform.parent = flashRoot.transform;
-                blade.transform.localPosition = new Vector3(0f, 0f, 0.03f);
-                blade.transform.localRotation = Quaternion.Euler(0f, 0f, f * 60f);
-                blade.transform.localScale = new Vector3(0.115f, 0.014f, 0.16f);
-                blade.GetComponent<Renderer>().material = outerFlashMat;
+                plane.transform.parent = flashRoot.transform;
+                plane.transform.localPosition = f == 0 ? Vector3.zero : new Vector3(0f, 0f, 0.05f);
+                plane.transform.localRotation = f == 0
+                    ? Quaternion.identity
+                    : Quaternion.Euler(f == 1 ? 0f : 90f, 90f, 0f);
+                plane.transform.localScale = f == 0 ? new Vector3(0.22f, 0.22f, 1f) : new Vector3(0.26f, 0.14f, 1f);
+                Renderer pr = plane.GetComponent<Renderer>();
+                pr.sharedMaterial = flashMat;
+                pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
-
-            GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            core.name = "FlashCore";
-            Collider coreCol = core.GetComponent<Collider>();
-            if (coreCol != null) Object.Destroy(coreCol);
-            core.transform.parent = flashRoot.transform;
-            core.transform.localPosition = Vector3.zero;
-            core.transform.localScale = new Vector3(0.055f, 0.055f, 0.085f);
-            core.GetComponent<Renderer>().material = coreFlashMat;
 
             flashRoot.SetActive(false);
             vis.FlashMesh = flashRoot;
@@ -637,27 +638,30 @@ namespace SummerSync.Unity.Weapons
 
         private static Vector3 HipOffset(WeaponId id)
         {
+            // Measured against each gun's exact Unity-space minZ so stocks never clip the 0.1m camera near plane.
             switch (id)
             {
-                case WeaponId.Pistol: return new Vector3(0.20f, -0.17f, 0.42f);
-                case WeaponId.Smg: return new Vector3(0.21f, -0.19f, 0.44f);
-                case WeaponId.Shotgun: return new Vector3(0.22f, -0.19f, 0.40f);
-                case WeaponId.Rifle: return new Vector3(0.21f, -0.19f, 0.40f);
-                case WeaponId.Rpg: return new Vector3(0.24f, -0.18f, 0.34f);
-                default: return new Vector3(0.21f, -0.19f, 0.40f);
+                case WeaponId.Pistol: return new Vector3(0.19f, -0.16f, 0.40f);
+                case WeaponId.Smg: return new Vector3(0.20f, -0.18f, 0.46f);
+                case WeaponId.Shotgun: return new Vector3(0.20f, -0.18f, 0.54f);
+                case WeaponId.Rifle: return new Vector3(0.20f, -0.17f, 0.48f);
+                case WeaponId.Rpg: return new Vector3(0.23f, -0.17f, 0.36f);
+                default: return new Vector3(0.20f, -0.17f, 0.44f);
             }
         }
 
         private static Vector3 AdsOffset(WeaponId id)
         {
+            // Calibrated to exact measured top-of-sights Y & stock minZ of each .ssmesh so the eye (0,0,0)
+            // looks cleanly right down the center of the iron sights (or centered PGO-7 RPG scope) with zero clipping.
             switch (id)
             {
-                case WeaponId.Pistol: return new Vector3(0.00f, -0.072f, 0.32f);
-                case WeaponId.Smg: return new Vector3(0.00f, -0.105f, 0.33f);
-                case WeaponId.Shotgun: return new Vector3(0.00f, -0.095f, 0.32f);
-                case WeaponId.Rifle: return new Vector3(0.00f, -0.092f, 0.30f);
-                case WeaponId.Rpg: return new Vector3(0.044f, -0.108f, 0.25f);
-                default: return new Vector3(0.00f, -0.095f, 0.32f);
+                case WeaponId.Pistol: return new Vector3(0.000f, -0.090f, 0.28f);
+                case WeaponId.Smg: return new Vector3(0.000f, -0.126f, 0.43f);
+                case WeaponId.Shotgun: return new Vector3(0.000f, -0.105f, 0.56f);
+                case WeaponId.Rifle: return new Vector3(0.000f, -0.094f, 0.48f);
+                case WeaponId.Rpg: return new Vector3(0.044f, -0.108f, 0.26f);
+                default: return new Vector3(0.000f, -0.100f, 0.42f);
             }
         }
 

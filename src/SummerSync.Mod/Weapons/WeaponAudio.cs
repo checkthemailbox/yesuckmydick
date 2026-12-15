@@ -26,6 +26,7 @@ namespace SummerSync.Unity.Weapons
         private static AudioClip rifleReload;
         private static AudioClip shotgunReload;
         private static AudioClip rpgReload;
+        private static AudioClip npcDeath;
 
         public static AudioClip ShotFor(WeaponId id)
         {
@@ -65,6 +66,11 @@ namespace SummerSync.Unity.Weapons
             get { EnsureLoaded(); return dryClick; }
         }
 
+        public static AudioClip NpcDeath
+        {
+            get { EnsureLoaded(); return npcDeath; }
+        }
+
         private static void EnsureLoaded()
         {
             if (pistolShot != null) return;
@@ -91,6 +97,8 @@ namespace SummerSync.Unity.Weapons
                 ?? pistolReload;
             rpgReload = LoadEmbeddedWav("SummerSync.sounds.gun_rpg_reload.wav", "ss_rpg_reload")
                 ?? pistolReload;
+            npcDeath = LoadEmbeddedWav("SummerSync.sounds.npc_death_hi.wav", "ss_npc_death_hi")
+                ?? dryClick;
         }
 
         private static AudioClip LoadEmbeddedWav(string resourceName, string clipName)

@@ -387,15 +387,20 @@ namespace SummerSync.Unity.Weapons
             Collider col = go.GetComponent<Collider>();
             if (col != null) UnityEngine.Object.Destroy(col);
 
-            float len = Mathf.Min(dist, shotgunPellet ? 6f : 14f);
-            go.transform.position = start + diff.normalized * (len * 0.5f + 0.1f);
+            float len = Mathf.Min(dist, shotgunPellet ? 4.5f : 11f);
+            go.transform.position = start + diff.normalized * (len * 0.5f + 0.15f);
             go.transform.rotation = Quaternion.LookRotation(diff.normalized);
-            go.transform.localScale = new Vector3(0.012f, 0.012f, len);
+            go.transform.localScale = new Vector3(0.005f, 0.005f, len);
 
-            Material mat = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 224, 130, 255));
-            go.GetComponent<Renderer>().material = mat;
+            Shader addSh = Shader.Find("Particles/Additive") ?? MeshBundle.UnlitShader;
+            var mat = new Material(addSh);
+            string cp = mat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
+            mat.SetColor(cp, new Color(1.0f, 0.85f, 0.42f, 0.72f));
+            Renderer r = go.GetComponent<Renderer>();
+            r.material = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
-            tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.055f });
+            tracers.Add(new TracerFx { Go = go, Age = 0f, Life = 0.045f });
         }
 
         private void SpawnRocket(Vector3 start, Vector3 dir, WeaponSpec spec, bool dealsPhysics)
@@ -490,36 +495,22 @@ namespace SummerSync.Unity.Weapons
 
         private void SpawnSmokePuff(Vector3 at)
         {
-            GameObject puff = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            puff.name = "RocketSmoke";
-            Collider col = puff.GetComponent<Collider>();
-            if (col != null) UnityEngine.Object.Destroy(col);
-            puff.transform.position = at;
-            puff.transform.rotation = UnityEngine.Random.rotation;
-            puff.transform.localScale = Vector3.one * UnityEngine.Random.Range(0.14f, 0.24f);
-            puff.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.MatteMetal, new Color32(185, 182, 175, 255));
-            tracers.Add(new TracerFx { Go = puff, Age = 0f, Life = 0.35f });
+            destruction.SpawnRocketTrailSmoke(at);
         }
 
         private void DetonateRocket(Vector3 center, Vector3 normal, Collider directHit, WeaponSpec rpg, bool dealsPhysics)
         {
             AudioSource.PlayClipAtPoint(WeaponAudio.Explosion, center, 1.0f);
 
-            GameObject fireball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            fireball.name = "RpgExplosion";
-            Collider col = fireball.GetComponent<Collider>();
-            if (col != null) UnityEngine.Object.Destroy(col);
-            fireball.transform.position = center;
-            fireball.transform.localScale = Vector3.one * 0.9f;
-            fireball.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.EmissiveFlash, new Color32(255, 145, 35, 255));
-
-            Light light = fireball.AddComponent<Light>();
+            var lightObj = new GameObject("RpgExplosionLight");
+            lightObj.transform.position = center + Vector3.up * 0.4f;
+            Light light = lightObj.AddComponent<Light>();
             light.type = LightType.Point;
-            light.color = new Color(1f, 0.55f, 0.15f);
-            light.intensity = 7f;
-            light.range = 24f;
+            light.color = new Color(1f, 0.58f, 0.16f);
+            light.intensity = 7.5f;
+            light.range = 26f;
 
-            explosions.Add(new ExplosionFx { Sphere = fireball, Light = light, Age = 0f, Duration = 0.62f });
+            explosions.Add(new ExplosionFx { Sphere = lightObj, Light = light, Age = 0f, Duration = 0.45f });
 
             if (rpg != null)
             {

@@ -8,36 +8,37 @@ using UnityEngine;
 namespace SummerSync.Unity.Weapons
 {
     /// <summary>
-    /// Realistic firearm impact effects (bullet holes parented to hit surfaces, sparks, wood chips,
-    /// dirt puffs, blood bursts, rising barrel smoke) and full RPG-7 world destruction:
-    /// - Cars break into pieces (joints snap, doors/hood/trunk/parts fly off, windshield shatters, burning wreck)
-    /// - Houses, walls, doors, roofs, furniture, trees, and props shatter into textured physics chunks
-    /// - Ground impacts carve sculpted 3D dirt crater holes with raised physical rims & flying dirt clods
-    /// All destruction is purely in-memory (never corrupts saves) and can be restored anytime from Mod Settings.
+    /// Realistic soft billboard particle VFX (wispy fading barrel smoke, spiky additive sparks,
+    /// billowing explosion fire &amp; smoke clouds, blood mist, realistic bullet holes) and full RPG-7
+    /// world destruction (cars break into pieces, house/buildings/props shatter into MSC-textured
+    /// debris, ground blasts create sculpted dirt craters).
+    /// Native &amp; roaming NPCs never drop items/groceries into the world and play hi.mp3 on death.
     /// </summary>
     internal sealed class WeaponDestruction
     {
         private const int MaxBulletHoles = 180;
-        private const int MaxDebrisChunks = 140;
-        private const int MaxCraters = 36;
-        private const int MaxSmokePuffs = 90;
+        private const int MaxDebrisChunks = 90;
+        private const int MaxCraters = 32;
+        private const int MaxPuffs = 120;
 
         private readonly Queue<GameObject> bulletHoles = new Queue<GameObject>();
         private readonly Queue<GameObject> craters = new Queue<GameObject>();
         private readonly List<DebrisPiece> debris = new List<DebrisPiece>();
-        private readonly List<PuffFx> puffs = new List<PuffFx>();
+        private readonly List<BillboardPuff> puffs = new List<BillboardPuff>();
         private readonly List<FireEmitter> fires = new List<FireEmitter>();
         private readonly List<DisabledTarget> disabledTargets = new List<DisabledTarget>();
+        private readonly Dictionary<int, float> nativeNpcHp = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> nativeNpcRespawn = new Dictionary<int, float>();
 
+        private Shader alphaParticleShader;
+        private Shader additiveParticleShader;
         private Texture2D bulletHoleTex;
-        private Texture2D bloodTex;
+        private Texture2D softCloudTex;
+        private Texture2D sparkTex;
+        private Texture2D bloodMistTex;
         private Material bulletHoleMat;
-        private Material bloodMat;
         private Material craterPitMat;
         private Material craterRimMat;
-        private Material smokeMat;
-        private Material sparkMat;
-        private Material fireCoreMat;
         private Material dirtMat;
         private Mesh craterMesh;
         private Mesh craterRimMesh;
@@ -51,14 +52,21 @@ namespace SummerSync.Unity.Weapons
             public float Life;
         }
 
-        private sealed class PuffFx
+        private sealed class BillboardPuff
         {
             public GameObject Go;
+            public Material Mat;
+            public Color BaseColor;
             public Vector3 Velocity;
+            public float Gravity;
+            public float Drag;
             public float Age;
             public float Life;
             public float StartScale;
             public float EndScale;
+            public float Roll;
+            public float RollSpeed;
+            public string ColorProp;
         }
 
         private sealed class FireEmitter
@@ -80,25 +88,46 @@ namespace SummerSync.Unity.Weapons
 
             if (CameraShake > 0f)
             {
-                CameraShake = Mathf.MoveTowards(CameraShake, 0f, dt * 2.4f);
+                CameraShake = Mathf.MoveTowards(CameraShake, 0f, dt * 2.5f);
             }
+
+            Camera cam = Camera.main;
+            Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
+            Quaternion camRot = cam != null ? cam.transform.rotation : Quaternion.identity;
 
             for (int i = puffs.Count - 1; i >= 0; i--)
             {
-                PuffFx p = puffs[i];
+                BillboardPuff p = puffs[i];
                 p.Age += dt;
                 if (p.Go == null || p.Age >= p.Life)
                 {
                     if (p.Go != null) UnityEngine.Object.Destroy(p.Go);
+                    if (p.Mat != null) UnityEngine.Object.Destroy(p.Mat);
                     puffs.RemoveAt(i);
                     continue;
                 }
 
                 float u = p.Age / p.Life;
+                p.Velocity.y -= p.Gravity * dt;
                 p.Go.transform.position += p.Velocity * dt;
-                p.Velocity *= Mathf.Exp(-dt * 2.2f);
-                float sc = Mathf.Lerp(p.StartScale, p.EndScale, u);
-                p.Go.transform.localScale = Vector3.one * sc;
+                p.Velocity *= Mathf.Exp(-dt * p.Drag);
+
+                float sc = Mathf.Lerp(p.StartScale, p.EndScale, Mathf.Sqrt(u));
+                p.Go.transform.localScale = new Vector3(sc, sc, 1f);
+
+                p.Roll += p.RollSpeed * dt;
+                if (cam != null)
+                {
+                    p.Go.transform.rotation = camRot * Quaternion.Euler(0f, 0f, p.Roll);
+                }
+
+                if (p.Mat != null)
+                {
+                    float fade = (1f - u) * (1f - u);
+                    Color c = p.BaseColor;
+                    c.a *= fade;
+                    p.Mat.SetColor(p.ColorProp, c);
+                }
             }
 
             for (int i = debris.Count - 1; i >= 0; i--)
@@ -125,33 +154,90 @@ namespace SummerSync.Unity.Weapons
                 f.NextPuff -= dt;
                 if (f.NextPuff <= 0f)
                 {
-                    f.NextPuff = 0.16f;
+                    f.NextPuff = 0.14f;
                     Vector3 at = f.Anchor.position + Vector3.up * 0.45f + UnityEngine.Random.insideUnitSphere * 0.45f;
-                    SpawnPuff(at, Vector3.up * UnityEngine.Random.Range(1.8f, 3.2f), 0.35f, 1.45f, 1.6f, smokeMat);
-                    if (UnityEngine.Random.value < 0.6f)
+                    SpawnBillboard(
+                        at,
+                        Vector3.up * UnityEngine.Random.Range(1.6f, 2.8f) + UnityEngine.Random.insideUnitSphere * 0.35f,
+                        -0.2f,
+                        1.4f,
+                        0.45f,
+                        1.85f,
+                        1.5f,
+                        new Color(0.14f, 0.14f, 0.13f, 0.55f),
+                        false,
+                        softCloudTex);
+                    if (UnityEngine.Random.value < 0.65f)
                     {
-                        SpawnPuff(at, Vector3.up * UnityEngine.Random.Range(1.2f, 2.2f), 0.28f, 0.08f, 0.32f, fireCoreMat);
+                        SpawnBillboard(
+                            at,
+                            Vector3.up * UnityEngine.Random.Range(1.0f, 2.0f),
+                            -0.4f,
+                            2.0f,
+                            0.35f,
+                            0.72f,
+                            0.38f,
+                            new Color(1.0f, 0.48f, 0.08f, 0.80f),
+                            true,
+                            softCloudTex);
                     }
                 }
             }
+
+            // Avoid unused warning if cam is null.
+            if (camPos.sqrMagnitude < -1f) CameraShake = 0f;
         }
 
         public void SpawnMuzzleSmoke(Vector3 muzzlePos, Vector3 forward, bool isRpg)
         {
             EnsureAssets();
-            Vector3 vel = forward * (isRpg ? 2.4f : 0.9f) + Vector3.up * 0.7f + UnityEngine.Random.insideUnitSphere * 0.25f;
-            SpawnPuff(muzzlePos + forward * 0.06f, vel, isRpg ? 0.18f : 0.06f, isRpg ? 1.1f : 0.32f, isRpg ? 0.9f : 0.48f, smokeMat);
+            // Subtle, translucent wispy gun smoke drifting gently out of the barrel (never an opaque block!).
+            int wisps = isRpg ? 4 : 2;
+            for (int i = 0; i < wisps; i++)
+            {
+                Vector3 vel = forward * UnityEngine.Random.Range(isRpg ? 1.8f : 0.45f, isRpg ? 3.5f : 1.15f)
+                    + Vector3.up * UnityEngine.Random.Range(0.28f, 0.65f)
+                    + UnityEngine.Random.insideUnitSphere * 0.18f;
+                SpawnBillboard(
+                    muzzlePos + forward * (0.08f + i * 0.05f),
+                    vel,
+                    -0.15f,
+                    3.2f,
+                    isRpg ? 0.22f : 0.07f,
+                    isRpg ? 1.35f : 0.36f,
+                    isRpg ? 0.95f : 0.42f,
+                    new Color(0.76f, 0.76f, 0.74f, isRpg ? 0.45f : 0.22f),
+                    false,
+                    softCloudTex);
+            }
 
             if (isRpg)
             {
-                // RPG-7 rear backblast cone!
+                // RPG-7 rear backblast flash & smoke plume!
                 Vector3 rear = muzzlePos - forward * 1.1f;
+                SpawnBillboard(rear, -forward * 4.5f, 0f, 4.0f, 0.45f, 1.35f, 0.22f, new Color(1f, 0.62f, 0.16f, 0.85f), true, sparkTex);
                 for (int i = 0; i < 4; i++)
                 {
-                    Vector3 bv = -forward * UnityEngine.Random.Range(4.5f, 8.5f) + UnityEngine.Random.insideUnitSphere * 1.4f;
-                    SpawnPuff(rear, bv, 0.25f, 1.35f, 0.75f, i == 0 ? fireCoreMat : smokeMat);
+                    Vector3 bv = -forward * UnityEngine.Random.Range(4.0f, 7.5f) + UnityEngine.Random.insideUnitSphere * 1.1f;
+                    SpawnBillboard(rear, bv, -0.25f, 2.6f, 0.35f, 1.65f, 0.85f, new Color(0.55f, 0.54f, 0.52f, 0.48f), false, softCloudTex);
                 }
             }
+        }
+
+        public void SpawnRocketTrailSmoke(Vector3 pos)
+        {
+            EnsureAssets();
+            SpawnBillboard(
+                pos,
+                Vector3.up * UnityEngine.Random.Range(0.2f, 0.6f) + UnityEngine.Random.insideUnitSphere * 0.25f,
+                -0.1f,
+                2.5f,
+                0.18f,
+                0.85f,
+                0.55f,
+                new Color(0.72f, 0.71f, 0.69f, 0.42f),
+                false,
+                softCloudTex);
         }
 
         public void HandleBulletImpact(RaycastHit hit, Vector3 shotDir, float damage, float impulse, float holeSize, bool applyDamage)
@@ -160,7 +246,7 @@ namespace SummerSync.Unity.Weapons
             Collider col = hit.collider;
             if (col == null) return;
 
-            // 1. Check roaming MSC NPCs first!
+            // 1. Roaming MSC NPCs
             RoamingNpcHitbox roamer = col.GetComponent<RoamingNpcHitbox>() ?? col.GetComponentInParent<RoamingNpcHitbox>();
             if (roamer != null)
             {
@@ -173,19 +259,19 @@ namespace SummerSync.Unity.Weapons
                 return;
             }
 
-            // 2. Check existing native MSC NPCs (HUMANS, KILJUGUY, UNCLE, Teimo, Fighter, etc.)!
+            // 2. Native MSC NPCs (never trigger MSC's grocery/bottle item-dropping FSMs!)
             if (IsNativeNpc(col.transform))
             {
                 SpawnBloodBurst(hit.point, hit.normal);
                 if (applyDamage)
                 {
-                    TriggerNativeNpcHit(col.transform, shotDir, impulse);
+                    DamageNativeNpc(col.transform, hit.point, shotDir, damage, impulse);
                 }
 
                 return;
             }
 
-            // 3. Solid surface hit: spawn realistic bullet hole decal parented to hit object + surface-matched VFX!
+            // 3. Solid surface hit: bullet hole decal + realistic particle impact!
             SpawnBulletHole(hit.point, hit.normal, col.transform, holeSize);
 
             bool isGround = IsGroundOrRoad(col.transform, hit.normal);
@@ -193,34 +279,30 @@ namespace SummerSync.Unity.Weapons
 
             if (isCar)
             {
-                SpawnSparks(hit.point, hit.normal, 5);
-                SpawnPuff(hit.point + hit.normal * 0.04f, hit.normal * 0.9f + Vector3.up * 0.4f, 0.07f, 0.28f, 0.35f, smokeMat);
+                SpawnSparks(hit.point, hit.normal, 7);
+                SpawnBillboard(hit.point + hit.normal * 0.04f, hit.normal * 0.8f + Vector3.up * 0.35f, -0.1f, 3.0f, 0.08f, 0.32f, 0.32f, new Color(0.72f, 0.72f, 0.70f, 0.28f), false, softCloudTex);
             }
             else if (isGround)
             {
-                SpawnDirtClods(hit.point + Vector3.up * 0.06f, hit.normal, 4, 3.8f, 0.07f);
-                SpawnPuff(hit.point + hit.normal * 0.05f, Vector3.up * 1.1f, 0.14f, 0.55f, 0.50f, dirtMat);
+                SpawnDirtPuff(hit.point + Vector3.up * 0.04f, hit.normal, 1.0f);
+                SpawnDirtClods(hit.point + Vector3.up * 0.06f, hit.normal, 3, 3.6f, 0.055f);
             }
             else
             {
-                // House wall, wood, concrete, metal prop.
-                Material surfMat = FindObjectMaterial(col.transform);
-                SpawnSparks(hit.point, hit.normal, 3);
-                SpawnChips(hit.point + hit.normal * 0.05f, hit.normal, 3, 3.2f, 0.06f, surfMat ?? dirtMat);
-                SpawnPuff(hit.point + hit.normal * 0.05f, hit.normal * 0.8f + Vector3.up * 0.5f, 0.08f, 0.36f, 0.40f, smokeMat);
+                // Wall / brick / wood / concrete dust & sparks!
+                SpawnSparks(hit.point, hit.normal, 4);
+                for (int i = 0; i < 2; i++)
+                {
+                    Vector3 v = (hit.normal + UnityEngine.Random.insideUnitSphere * 0.45f) * UnityEngine.Random.Range(0.5f, 1.3f) + Vector3.up * 0.3f;
+                    SpawnBillboard(hit.point + hit.normal * 0.04f, v, 0.4f, 3.2f, 0.09f, 0.44f, 0.45f, new Color(0.68f, 0.65f, 0.60f, 0.36f), false, softCloudTex);
+                }
             }
         }
 
-        /// <summary>
-        /// Full RPG-7 explosive detonation: breaks cars into pieces, shatters house walls/roofs/doors/props
-        /// into real MSC-textured tumbling debris chunks, blasts roaming &amp; native NPCs, and carves a
-        /// sculpted 3D dirt crater hole when hitting or near the ground!
-        /// </summary>
         public void DetonateRpg(Vector3 center, Vector3 hitNormal, Collider directHit, float radius, float force, bool dealsPhysics, Transform localPlayer)
         {
             EnsureAssets();
 
-            // Distance-scaled camera shake!
             if (localPlayer != null)
             {
                 float d = Vector3.Distance(localPlayer.position, center);
@@ -230,39 +312,43 @@ namespace SummerSync.Unity.Weapons
                 }
             }
 
-            // Multi-stage realistic explosion smoke & fiery embers!
-            for (int i = 0; i < 6; i++)
+            // Realistic multi-layered additive fireball flash + billowing soft smoke plumes + bright sparks!
+            SpawnBillboard(center + Vector3.up * 0.25f, Vector3.up * 0.8f, 0f, 2.0f, 1.2f, 6.2f, 0.34f, new Color(1f, 0.88f, 0.55f, 0.95f), true, sparkTex);
+            for (int i = 0; i < 4; i++)
             {
-                Vector3 vel = new Vector3(
-                    UnityEngine.Random.Range(-2.5f, 2.5f),
-                    UnityEngine.Random.Range(3.0f, 6.5f),
-                    UnityEngine.Random.Range(-2.5f, 2.5f));
-                SpawnPuff(center + UnityEngine.Random.insideUnitSphere * 0.8f, vel, 0.9f, 4.4f, UnityEngine.Random.Range(1.4f, 2.5f), smokeMat);
+                Vector3 fv = UnityEngine.Random.insideUnitSphere * 2.8f + Vector3.up * UnityEngine.Random.Range(1.2f, 3.6f);
+                SpawnBillboard(center + UnityEngine.Random.insideUnitSphere * 0.5f, fv, -0.3f, 1.8f, 0.9f, 4.4f, UnityEngine.Random.Range(0.38f, 0.62f), new Color(1f, 0.46f, 0.08f, 0.85f), true, softCloudTex);
             }
-            SpawnSparks(center + Vector3.up * 0.3f, Vector3.up, 14);
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 sv = new Vector3(UnityEngine.Random.Range(-2.6f, 2.6f), UnityEngine.Random.Range(2.4f, 5.8f), UnityEngine.Random.Range(-2.6f, 2.6f));
+                SpawnBillboard(center + UnityEngine.Random.insideUnitSphere * 0.9f, sv, -0.35f, 1.25f, 1.1f, 5.6f, UnityEngine.Random.Range(1.6f, 2.8f), new Color(0.16f, 0.16f, 0.15f, 0.62f), false, softCloudTex);
+            }
+            SpawnSparks(center + Vector3.up * 0.3f, Vector3.up, 18);
 
-            // 1. Check for ground crater / dirt hole!
+            // 1. Ground crater / dirt hole
             RaycastHit groundHit;
             if (TryFindGroundUnder(center, out groundHit, localPlayer))
             {
                 SpawnGroundCrater(groundHit.point, groundHit.normal);
-                SpawnDirtClods(groundHit.point + Vector3.up * 0.25f, groundHit.normal, 14, 11.5f, 0.22f);
+                SpawnDirtPuff(groundHit.point + Vector3.up * 0.2f, groundHit.normal, 3.6f);
+                SpawnDirtClods(groundHit.point + Vector3.up * 0.25f, groundHit.normal, 12, 11.0f, 0.16f);
             }
 
             if (!dealsPhysics) return;
 
-            // 2. Scan everything within blast radius!
+            // 2. Scan everything in blast radius
             Collider[] cols = Physics.OverlapSphere(center, radius);
             var pushedBodies = new HashSet<Rigidbody>();
             var wreckedCars = new HashSet<Transform>();
             var shatteredObjects = new HashSet<GameObject>();
             var blastedRoamers = new HashSet<int>();
+            var blastedNativeNpcs = new HashSet<int>();
             int shatterBudget = 16;
 
-            // Prioritize whatever the rocket directly struck first (house wall, door, car, prop).
             if (directHit != null)
             {
-                TryShatterOrWreck(directHit, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, ref shatterBudget);
+                TryShatterOrWreck(directHit, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
             }
 
             for (int i = 0; i < cols.Length; i++)
@@ -271,7 +357,7 @@ namespace SummerSync.Unity.Weapons
                 if (col == null) continue;
                 if (localPlayer != null && col.transform.IsChildOf(localPlayer)) continue;
 
-                TryShatterOrWreck(col, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, ref shatterBudget);
+                TryShatterOrWreck(col, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
 
                 Rigidbody rb = col.attachedRigidbody;
                 if (rb != null && !rb.isKinematic && pushedBodies.Add(rb))
@@ -290,14 +376,15 @@ namespace SummerSync.Unity.Weapons
             HashSet<Transform> wreckedCars,
             HashSet<GameObject> shatteredObjects,
             HashSet<int> blastedRoamers,
+            HashSet<int> blastedNativeNpcs,
             ref int shatterBudget)
         {
             if (col == null) return;
             Transform t = col.transform;
             if (localPlayer != null && t.IsChildOf(localPlayer)) return;
-            if (t.name.StartsWith("SSDebris", StringComparison.Ordinal) || t.name.StartsWith("SSCrater", StringComparison.Ordinal)) return;
+            if (t.name.StartsWith("SS", StringComparison.Ordinal)) return;
 
-            // A. Roaming MSC NPCs
+            // A. Roaming MSC NPCs (never shatter bodymesh into debris cubes!)
             RoamingNpcHitbox roamer = col.GetComponent<RoamingNpcHitbox>() ?? col.GetComponentInParent<RoamingNpcHitbox>();
             if (roamer != null)
             {
@@ -310,16 +397,22 @@ namespace SummerSync.Unity.Weapons
                 return;
             }
 
-            // B. Native MSC NPCs
+            // B. Native MSC NPCs (never shatter bodymesh into shirt-textured cubes and never trigger item-drop FSMs!)
             if (IsNativeNpc(t))
             {
-                SpawnBloodBurst(t.position + Vector3.up * 0.9f, Vector3.up);
-                Vector3 away = (t.position - center).normalized;
-                TriggerNativeNpcHit(t, away, force * 0.08f);
+                Transform npcRoot = FindNativeNpcRoot(t);
+                int id = npcRoot.GetInstanceID();
+                if (blastedNativeNpcs.Add(id))
+                {
+                    SpawnBloodBurst(t.position + Vector3.up * 0.9f, Vector3.up);
+                    Vector3 away = (t.position - center).normalized;
+                    DamageNativeNpc(t, t.position, away, 400f, force * 0.08f);
+                }
+
                 return;
             }
 
-            // C. Vehicles -> Break into pieces! (Snap joints, blow off doors/hood/trunk/parts, shatter glass, fire wreck!)
+            // C. Vehicles -> Break into pieces!
             Drivetrain dt = col.GetComponentInParent<Drivetrain>();
             CarDynamics cd = dt == null ? col.GetComponentInParent<CarDynamics>() : null;
             Transform carRoot = dt != null ? dt.transform : (cd != null ? cd.transform : null);
@@ -333,23 +426,24 @@ namespace SummerSync.Unity.Weapons
                 return;
             }
 
-            // D. Buildings, Player House, Walls, Roofs, Doors, Windows, Furniture, Trees, Signs, Props!
+            // D. Buildings, Player House, Walls, Roofs, Doors, Furniture, Trees, Props!
             if (shatterBudget <= 0) return;
             if (IsGroundOrRoad(t, Vector3.up) || IsProtectedSystemObject(t)) return;
 
-            // Find the tightest visual GameObject representing this struck wall/door/panel/prop.
             GameObject target = ResolveDestructiblePiece(col);
             if (target == null || !shatteredObjects.Add(target)) return;
+            if (IsNativeNpc(target.transform) || target.GetComponentInParent<RoamingNpcHitbox>() != null) return;
 
             Renderer rend = target.GetComponent<Renderer>();
+            if (rend is SkinnedMeshRenderer) return; // Never turn character/NPC skinned meshes into blocks!
+
             float distToBlast = Vector3.Distance(col.bounds.center, center);
             if (distToBlast > radius * 0.78f) return;
 
             Bounds b = rend != null ? rend.bounds : col.bounds;
             float sizeMag = b.size.magnitude;
-
-            // Never disable giant world terrain/map shells (> 28m); still blast textured chunks off them!
             Material pieceMat = rend != null ? rend.sharedMaterial : FindObjectMaterial(target.transform);
+
             if (sizeMag < 28f)
             {
                 if (rend != null && rend.enabled)
@@ -371,24 +465,21 @@ namespace SummerSync.Unity.Weapons
                     disabledTargets.Add(new DisabledTarget { Renderer = rend, Collider = null });
                 }
 
-                int chunkCount = Mathf.Clamp((int)(sizeMag * 1.4f), 4, 10);
-                SpawnDebrisBurst(b.center, center, chunkCount, Mathf.Clamp(sizeMag * 0.14f, 0.16f, 0.58f), pieceMat ?? dirtMat);
+                int chunkCount = Mathf.Clamp((int)(sizeMag * 1.1f), 4, 8);
+                SpawnDebrisBurst(b.center, center, chunkCount, Mathf.Clamp(sizeMag * 0.10f, 0.14f, 0.42f), pieceMat ?? dirtMat);
                 shatterBudget--;
             }
             else
             {
-                // Huge wall/structure: punch a scorched blast mark & spray textured masonry/wood debris chunks!
-                SpawnDebrisBurst(center + Vector3.up * 0.4f, center, 10, 0.34f, pieceMat ?? dirtMat);
+                SpawnDebrisBurst(center + Vector3.up * 0.4f, center, 8, 0.28f, pieceMat ?? dirtMat);
                 shatterBudget -= 2;
             }
         }
 
         private void BreakCarIntoPieces(Transform carRoot, Vector3 center, float radius, float force, Transform localPlayer)
         {
-            // Never destroy the vehicle while the local player is currently seated inside it (just blast & dent).
             bool localInside = localPlayer != null && localPlayer.IsChildOf(carRoot);
 
-            // 1. Snap joints (doors, hood, bootlid, bumpers, bolted Satsuma parts!) so pieces physically fly off!
             if (!localInside)
             {
                 Joint[] joints = carRoot.GetComponentsInChildren<Joint>(false);
@@ -397,7 +488,6 @@ namespace SummerSync.Unity.Weapons
                 {
                     Joint j = joints[i];
                     if (j == null) continue;
-                    // Don't detach core wheel axles unless right next to blast, snap doors/hood/boot/body parts freely!
                     if (j.transform.name.IndexOf("wheel", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     Rigidbody jrb = j.GetComponent<Rigidbody>();
                     UnityEngine.Object.Destroy(j);
@@ -413,7 +503,6 @@ namespace SummerSync.Unity.Weapons
                 }
             }
 
-            // 2. Break windshield if present!
             Transform windshield = carRoot.Find("Windshield");
             if (windshield != null)
             {
@@ -426,11 +515,9 @@ namespace SummerSync.Unity.Weapons
                 }
             }
 
-            // 3. Burst painted car metal shards & wheel/trim debris using the car's own real materials!
             Material carMat = FindObjectMaterial(carRoot) ?? dirtMat;
-            SpawnDebrisBurst(carRoot.position + Vector3.up * 0.7f, center, 14, 0.36f, carMat);
+            SpawnDebrisBurst(carRoot.position + Vector3.up * 0.7f, center, 10, 0.28f, carMat);
 
-            // 4. Launch car chassis & attach burning fire/smoke emitter!
             Rigidbody carRb = carRoot.GetComponent<Rigidbody>();
             if (carRb != null && !carRb.isKinematic)
             {
@@ -439,6 +526,90 @@ namespace SummerSync.Unity.Weapons
             }
 
             fires.Add(new FireEmitter { Anchor = carRoot, Remaining = 22f, NextPuff = 0f });
+        }
+
+        private void DamageNativeNpc(Transform hitTransform, Vector3 hitPoint, Vector3 shotDir, float damage, float impulse)
+        {
+            Transform root = FindNativeNpcRoot(hitTransform);
+            int id = root.GetInstanceID();
+
+            float cooldownUntil;
+            if (nativeNpcRespawn.TryGetValue(id, out cooldownUntil) && Time.time < cooldownUntil)
+            {
+                return;
+            }
+
+            float hp;
+            if (!nativeNpcHp.TryGetValue(id, out hp))
+            {
+                hp = 100f;
+            }
+
+            hp -= damage;
+            nativeNpcHp[id] = hp;
+
+            Rigidbody rb = hitTransform.GetComponentInParent<Rigidbody>();
+            if (rb != null && !rb.isKinematic)
+            {
+                rb.AddForce((shotDir + Vector3.up * 0.35f) * Mathf.Clamp(impulse * 0.35f, 35f, 260f), ForceMode.Impulse);
+            }
+
+            if (hp <= 0f)
+            {
+                nativeNpcHp[id] = 100f;
+                nativeNpcRespawn[id] = Time.time + 10f;
+
+                // Play embedded hi.mp3 death sound!
+                AudioClip deathClip = WeaponAudio.NpcDeath;
+                if (deathClip != null)
+                {
+                    AudioSource.PlayClipAtPoint(deathClip, hitPoint + Vector3.up * 0.4f, 1.0f);
+                }
+
+                // Do NOT send MSC's KNOCKOUT/HIT FSM events that drop shopping bags/milk/beer into the yard!
+                // Instead, collapse the NPC cleanly in place via tilt/impulse while stripping any carried drop-items.
+                StripCarriedDropItems(root);
+                if (rb != null && !rb.isKinematic)
+                {
+                    rb.AddTorque(UnityEngine.Random.insideUnitSphere * 45f, ForceMode.Impulse);
+                }
+            }
+        }
+
+        private static void StripCarriedDropItems(Transform npcRoot)
+        {
+            Transform[] children = npcRoot.GetComponentsInChildren<Transform>(true);
+            for (int i = children.Length - 1; i >= 0; i--)
+            {
+                Transform c = children[i];
+                if (c == null || c == npcRoot) continue;
+                string n = c.name.ToLowerInvariant();
+                if (n.Contains("itemx") || n.Contains("shopping") || n.Contains("bag")
+                    || n.Contains("bottle") || n.Contains("booze") || n.Contains("beer")
+                    || n.Contains("milk") || n.Contains("kilju"))
+                {
+                    c.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private static Transform FindNativeNpcRoot(Transform t)
+        {
+            Transform cur = t;
+            Transform best = t;
+            while (cur != null)
+            {
+                string n = cur.name;
+                if (n == "HUMANS" || n == "Walkers" || n == "Randomizer" || n == "JOBS" || n == "YARD")
+                {
+                    return best;
+                }
+
+                best = cur;
+                cur = cur.parent;
+            }
+
+            return best;
         }
 
         private void SpawnBulletHole(Vector3 point, Vector3 normal, Transform parent, float size)
@@ -479,7 +650,6 @@ namespace SummerSync.Unity.Weapons
             root.transform.position = point + normal * 0.02f;
             root.transform.rotation = Quaternion.FromToRotation(Vector3.up, normal) * Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f);
 
-            // Inner dark recessed dirt pit
             var pit = new GameObject("CraterPit");
             pit.transform.parent = root.transform;
             pit.transform.localPosition = Vector3.zero;
@@ -490,7 +660,6 @@ namespace SummerSync.Unity.Weapons
             pitR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             pitR.receiveShadows = true;
 
-            // Raised jagged dirt rim with a physical MeshCollider so cars bump over the crater edge!
             var rim = new GameObject("CraterRim");
             rim.transform.parent = root.transform;
             rim.transform.localPosition = Vector3.zero;
@@ -522,12 +691,13 @@ namespace SummerSync.Unity.Weapons
 
                 GameObject chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 chunk.name = "SSDebris";
-                chunk.transform.position = origin + UnityEngine.Random.insideUnitSphere * 0.75f;
+                chunk.transform.position = origin + UnityEngine.Random.insideUnitSphere * 0.65f;
                 chunk.transform.rotation = UnityEngine.Random.rotation;
+                // Flat irregular splinter/plank/shard proportions (never bulky solid cubes!)
                 chunk.transform.localScale = new Vector3(
-                    baseScale * UnityEngine.Random.Range(0.55f, 1.55f),
-                    baseScale * UnityEngine.Random.Range(0.28f, 0.95f),
-                    baseScale * UnityEngine.Random.Range(0.55f, 1.45f));
+                    baseScale * UnityEngine.Random.Range(0.70f, 1.65f),
+                    baseScale * UnityEngine.Random.Range(0.12f, 0.32f),
+                    baseScale * UnityEngine.Random.Range(0.35f, 0.95f));
 
                 Renderer r = chunk.GetComponent<Renderer>();
                 if (r != null && mat != null)
@@ -536,14 +706,14 @@ namespace SummerSync.Unity.Weapons
                 }
 
                 Rigidbody rb = chunk.AddComponent<Rigidbody>();
-                rb.mass = Mathf.Clamp(baseScale * 35f, 2f, 25f);
+                rb.mass = Mathf.Clamp(baseScale * 22f, 1.5f, 18f);
                 Vector3 dir = (chunk.transform.position - blastCenter);
                 if (dir.sqrMagnitude < 0.05f) dir = Vector3.up;
                 dir = (dir.normalized + Vector3.up * UnityEngine.Random.Range(0.45f, 1.15f)).normalized;
-                rb.velocity = dir * UnityEngine.Random.Range(7f, 18f);
+                rb.velocity = dir * UnityEngine.Random.Range(7f, 17f);
                 rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 12f;
 
-                debris.Add(new DebrisPiece { Go = chunk, Age = 0f, Life = UnityEngine.Random.Range(16f, 28f) });
+                debris.Add(new DebrisPiece { Go = chunk, Age = 0f, Life = UnityEngine.Random.Range(7f, 12f) });
             }
         }
 
@@ -562,30 +732,40 @@ namespace SummerSync.Unity.Weapons
                 Collider col = clod.GetComponent<Collider>();
                 if (col != null) UnityEngine.Object.Destroy(col);
 
-                clod.transform.position = origin + UnityEngine.Random.insideUnitSphere * 0.35f;
+                clod.transform.position = origin + UnityEngine.Random.insideUnitSphere * 0.30f;
                 clod.transform.rotation = UnityEngine.Random.rotation;
                 clod.transform.localScale = new Vector3(
-                    scale * UnityEngine.Random.Range(0.6f, 1.5f),
                     scale * UnityEngine.Random.Range(0.5f, 1.3f),
-                    scale * UnityEngine.Random.Range(0.6f, 1.5f));
+                    scale * UnityEngine.Random.Range(0.3f, 0.8f),
+                    scale * UnityEngine.Random.Range(0.5f, 1.3f));
                 clod.GetComponent<Renderer>().sharedMaterial = dirtMat;
 
                 Rigidbody rb = clod.AddComponent<Rigidbody>();
-                rb.mass = 1.2f;
+                rb.mass = 1.0f;
                 Vector3 dir = (normal + UnityEngine.Random.insideUnitSphere * 0.7f + Vector3.up * 0.65f).normalized;
-                rb.velocity = dir * UnityEngine.Random.Range(speed * 0.55f, speed * 1.15f);
+                rb.velocity = dir * UnityEngine.Random.Range(speed * 0.55f, speed * 1.1f);
                 rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 14f;
 
-                debris.Add(new DebrisPiece { Go = clod, Age = 0f, Life = UnityEngine.Random.Range(3.5f, 7f) });
+                debris.Add(new DebrisPiece { Go = clod, Age = 0f, Life = UnityEngine.Random.Range(2.2f, 4.5f) });
             }
         }
 
-        private void SpawnChips(Vector3 origin, Vector3 normal, int count, float speed, float scale, Material mat)
+        private void SpawnDirtPuff(Vector3 origin, Vector3 normal, float scaleMult)
         {
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < 3; i++)
             {
-                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.7f).normalized * UnityEngine.Random.Range(speed * 0.5f, speed);
-                SpawnPuff(origin, vel, scale, scale * 0.4f, 0.35f, mat);
+                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.55f) * UnityEngine.Random.Range(0.8f, 2.2f) * scaleMult + Vector3.up * (0.9f * scaleMult);
+                SpawnBillboard(
+                    origin + UnityEngine.Random.insideUnitSphere * (0.15f * scaleMult),
+                    vel,
+                    1.2f,
+                    2.6f,
+                    0.18f * scaleMult,
+                    0.85f * scaleMult,
+                    0.55f + 0.15f * scaleMult,
+                    new Color(0.45f, 0.35f, 0.24f, 0.52f),
+                    false,
+                    softCloudTex);
             }
         }
 
@@ -593,51 +773,102 @@ namespace SummerSync.Unity.Weapons
         {
             for (int i = 0; i < count; i++)
             {
-                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.85f).normalized * UnityEngine.Random.Range(3.5f, 9.5f);
-                SpawnPuff(origin + normal * 0.02f, vel, 0.045f, 0.008f, UnityEngine.Random.Range(0.10f, 0.22f), sparkMat);
+                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.85f).normalized * UnityEngine.Random.Range(3.2f, 9.2f);
+                SpawnBillboard(
+                    origin + normal * 0.02f,
+                    vel,
+                    9.81f,
+                    1.8f,
+                    0.075f,
+                    0.015f,
+                    UnityEngine.Random.Range(0.12f, 0.26f),
+                    new Color(1.0f, 0.84f, 0.32f, 0.95f),
+                    true,
+                    sparkTex);
             }
         }
 
         private void SpawnBloodBurst(Vector3 origin, Vector3 normal)
         {
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 5; i++)
             {
-                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.7f).normalized * UnityEngine.Random.Range(1.5f, 4.2f);
-                SpawnPuff(origin, vel, 0.09f, 0.24f, UnityEngine.Random.Range(0.22f, 0.42f), bloodMat);
+                Vector3 vel = (normal + UnityEngine.Random.insideUnitSphere * 0.65f).normalized * UnityEngine.Random.Range(1.0f, 3.2f);
+                SpawnBillboard(
+                    origin + UnityEngine.Random.insideUnitSphere * 0.06f,
+                    vel,
+                    3.2f,
+                    3.0f,
+                    0.12f,
+                    0.42f,
+                    UnityEngine.Random.Range(0.28f, 0.52f),
+                    new Color(0.55f, 0.03f, 0.03f, 0.78f),
+                    false,
+                    bloodMistTex);
             }
         }
 
-        private void SpawnPuff(Vector3 pos, Vector3 vel, float startScale, float endScale, float life, Material mat)
+        private void SpawnBillboard(
+            Vector3 pos,
+            Vector3 vel,
+            float gravity,
+            float drag,
+            float startScale,
+            float endScale,
+            float life,
+            Color color,
+            bool additive,
+            Texture2D tex)
         {
-            if (puffs.Count >= MaxSmokePuffs)
+            while (puffs.Count >= MaxPuffs)
             {
                 if (puffs[0].Go != null) UnityEngine.Object.Destroy(puffs[0].Go);
+                if (puffs[0].Mat != null) UnityEngine.Object.Destroy(puffs[0].Mat);
                 puffs.RemoveAt(0);
             }
 
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = "SSPuff";
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            go.name = "SSParticle";
             Collider c = go.GetComponent<Collider>();
             if (c != null) UnityEngine.Object.Destroy(c);
+
             go.transform.position = pos;
-            go.transform.rotation = UnityEngine.Random.rotation;
-            go.transform.localScale = Vector3.one * startScale;
+            go.transform.localScale = new Vector3(startScale, startScale, 1f);
+            Camera cam = Camera.main;
+            float roll = UnityEngine.Random.Range(0f, 360f);
+            if (cam != null)
+            {
+                go.transform.rotation = cam.transform.rotation * Quaternion.Euler(0f, 0f, roll);
+            }
+
+            Shader sh = additive ? additiveParticleShader : alphaParticleShader;
+            var mat = new Material(sh);
+            mat.mainTexture = tex ?? softCloudTex;
+            string prop = mat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
+            mat.SetColor(prop, color);
 
             Renderer r = go.GetComponent<Renderer>();
             if (r != null)
             {
-                r.sharedMaterial = mat ?? smokeMat;
+                r.sharedMaterial = mat;
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
             }
 
-            puffs.Add(new PuffFx
+            puffs.Add(new BillboardPuff
             {
                 Go = go,
+                Mat = mat,
+                BaseColor = color,
                 Velocity = vel,
+                Gravity = gravity,
+                Drag = drag,
                 Age = 0f,
                 Life = life,
                 StartScale = startScale,
                 EndScale = endScale,
+                Roll = roll,
+                RollSpeed = UnityEngine.Random.Range(-70f, 70f),
+                ColorProp = prop,
             });
         }
 
@@ -707,7 +938,7 @@ namespace SummerSync.Unity.Weapons
                     || n.IndexOf("ASPHALT", StringComparison.OrdinalIgnoreCase) >= 0
                     || n.IndexOf("LAKE", StringComparison.OrdinalIgnoreCase) >= 0
                     || n.Equals("MAP", StringComparison.OrdinalIgnoreCase)
-                    || n.Equals("Colliders", StringComparison.OrdinalIgnoreCase) && cur.parent != null && cur.parent.name == "MAP")
+                    || (n.Equals("Colliders", StringComparison.OrdinalIgnoreCase) && cur.parent != null && cur.parent.name == "MAP"))
                 {
                     return true;
                 }
@@ -715,7 +946,6 @@ namespace SummerSync.Unity.Weapons
                 cur = cur.parent;
             }
 
-            // Large flat collider whose horizontal span exceeds 35m is terrain/ground!
             Collider col = t.GetComponent<Collider>();
             if (col != null && normal.y > 0.65f && (col.bounds.size.x > 35f || col.bounds.size.z > 35f))
             {
@@ -750,6 +980,7 @@ namespace SummerSync.Unity.Weapons
                 string n = cur.name;
                 if (n == "HUMANS" || n == "KILJUGUY" || n == "UncleWalking" || n == "ChurchGrandma"
                     || n == "FIGHTER" || n == "FighterPub" || n == "Teimo" || n == "Fleetari"
+                    || n == "bodymesh" || n == "Char" || n == "skeleton"
                     || n.IndexOf("Hiker", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     return true;
@@ -759,22 +990,6 @@ namespace SummerSync.Unity.Weapons
             }
 
             return false;
-        }
-
-        private static void TriggerNativeNpcHit(Transform hitTransform, Vector3 shotDir, float impulse)
-        {
-            Rigidbody rb = hitTransform.GetComponentInParent<Rigidbody>();
-            if (rb != null && !rb.isKinematic)
-            {
-                rb.AddForce((shotDir + Vector3.up * 0.35f) * Mathf.Clamp(impulse * 0.4f, 40f, 350f), ForceMode.Impulse);
-            }
-
-            PlayMakerFSM[] fsms = hitTransform.GetComponentsInParent<PlayMakerFSM>(false);
-            for (int i = 0; i < fsms.Length; i++)
-            {
-                fsms[i].SendEvent("HIT");
-                fsms[i].SendEvent("KNOCKOUT");
-            }
         }
 
         private static GameObject ResolveDestructiblePiece(Collider col)
@@ -797,30 +1012,29 @@ namespace SummerSync.Unity.Weapons
         {
             if (bulletHoleMat != null) return;
 
+            alphaParticleShader = Shader.Find("Particles/Alpha Blended")
+                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Legacy Shaders/Transparent/Diffuse")
+                ?? MeshBundle.DiffuseShader;
+
+            additiveParticleShader = Shader.Find("Particles/Additive")
+                ?? Shader.Find("Legacy Shaders/Particles/Additive")
+                ?? alphaParticleShader;
+
             Shader transparent = Shader.Find("Legacy Shaders/Transparent/Diffuse")
                 ?? Shader.Find("Transparent/Diffuse")
-                ?? MeshBundle.DiffuseShader;
+                ?? alphaParticleShader;
 
             bulletHoleTex = MakeBulletHoleTexture();
             bulletHoleMat = new Material(transparent);
             bulletHoleMat.mainTexture = bulletHoleTex;
             bulletHoleMat.color = Color.white;
 
-            bloodTex = MakeBloodTexture();
-            bloodMat = new Material(MeshBundle.DiffuseShader);
-            bloodMat.mainTexture = bloodTex;
-            bloodMat.color = new Color(0.55f, 0.04f, 0.04f, 1f);
+            softCloudTex = MakeSoftCloudTexture();
+            sparkTex = MakeSparkStarTexture();
+            bloodMistTex = MakeBloodMistTexture();
 
-            smokeMat = new Material(MeshBundle.DiffuseShader);
-            smokeMat.color = new Color(0.24f, 0.24f, 0.23f, 1f);
-
-            sparkMat = new Material(MeshBundle.UnlitShader);
-            sparkMat.color = new Color(1f, 0.82f, 0.28f, 1f);
-
-            fireCoreMat = new Material(MeshBundle.UnlitShader);
-            fireCoreMat.color = new Color(1f, 0.48f, 0.08f, 1f);
-
-            // Use native MSC dirt/charred/rust textures if available for authentic Finnish earth craters!
             Texture2D dirtTex = FindGameTexture("car_rust", "asphalt_detail", "charred_wood");
             dirtMat = new Material(MeshBundle.DiffuseShader);
             if (dirtTex != null) dirtMat.mainTexture = dirtTex;
@@ -840,13 +1054,11 @@ namespace SummerSync.Unity.Weapons
         {
             if (craterMesh != null) return;
 
-            // Build a 16-sided sculpted dark recessed dirt crater pit + raised jagged dirt rim!
             const int segs = 16;
             const float rInner = 1.65f;
             const float rPeak = 2.25f;
             const float rOuter = 3.15f;
 
-            // 1. Dark sunken crater pit disc (center slightly lower, dark charred earth)
             var pitVerts = new Vector3[segs + 1];
             var pitUvs = new Vector2[segs + 1];
             var pitTris = new int[segs * 3];
@@ -856,9 +1068,7 @@ namespace SummerSync.Unity.Weapons
             {
                 float a = i * (6.283185f / segs);
                 float jag = 0.90f + 0.18f * Mathf.Sin(i * 3.7f);
-                float x = Mathf.Cos(a) * rInner * jag;
-                float z = Mathf.Sin(a) * rInner * jag;
-                pitVerts[i + 1] = new Vector3(x, 0.04f, z);
+                pitVerts[i + 1] = new Vector3(Mathf.Cos(a) * rInner * jag, 0.04f, Mathf.Sin(a) * rInner * jag);
                 pitUvs[i + 1] = new Vector2(0.5f + Mathf.Cos(a) * 0.5f, 0.5f + Mathf.Sin(a) * 0.5f);
                 int next = (i + 1) % segs;
                 pitTris[i * 3] = 0;
@@ -870,7 +1080,6 @@ namespace SummerSync.Unity.Weapons
             craterMesh.RecalculateNormals();
             craterMesh.RecalculateBounds();
 
-            // 2. Raised jagged dirt berm ring around crater edge (with physical MeshCollider!)
             var rimVerts = new Vector3[segs * 3];
             var rimUvs = new Vector2[segs * 3];
             var rimTris = new int[segs * 12];
@@ -881,7 +1090,7 @@ namespace SummerSync.Unity.Weapons
                 float ca = Mathf.Cos(a);
                 float sa = Mathf.Sin(a);
                 rimVerts[i * 3 + 0] = new Vector3(ca * rInner * jag, 0.02f, sa * rInner * jag);
-                rimVerts[i * 3 + 1] = new Vector3(ca * rPeak * jag, 0.28f + 0.08f * Mathf.Cos(i * 2.9f), sa * rPeak * jag);
+                rimVerts[i * 3 + 1] = new Vector3(ca * rPeak * jag, 0.26f + 0.07f * Mathf.Cos(i * 2.9f), sa * rPeak * jag);
                 rimVerts[i * 3 + 2] = new Vector3(ca * rOuter * jag, -0.04f, sa * rOuter * jag);
                 rimUvs[i * 3 + 0] = new Vector2(i / (float)segs * 3f, 0f);
                 rimUvs[i * 3 + 1] = new Vector2(i / (float)segs * 3f, 0.5f);
@@ -891,10 +1100,8 @@ namespace SummerSync.Unity.Weapons
                 int b0 = i * 3;
                 int b1 = ni * 3;
                 int t = i * 12;
-                // Inner slope
                 rimTris[t + 0] = b0 + 0; rimTris[t + 1] = b1 + 1; rimTris[t + 2] = b0 + 1;
                 rimTris[t + 3] = b0 + 0; rimTris[t + 4] = b1 + 0; rimTris[t + 5] = b1 + 1;
-                // Outer slope
                 rimTris[t + 6] = b0 + 1; rimTris[t + 7] = b1 + 2; rimTris[t + 8] = b0 + 2;
                 rimTris[t + 9] = b0 + 1; rimTris[t + 10] = b1 + 1; rimTris[t + 11] = b1 + 2;
             }
@@ -921,6 +1128,86 @@ namespace SummerSync.Unity.Weapons
             return null;
         }
 
+        private static Texture2D MakeSoftCloudTexture()
+        {
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - 31.5f) / 31.5f;
+                    float dy = (y - 31.5f) / 31.5f;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float ang = Mathf.Atan2(dy, dx);
+                    float puff = 0.88f + 0.14f * Mathf.Sin(ang * 3f + 0.5f) + 0.08f * Mathf.Cos(ang * 5f - 1.1f);
+                    float d = r / puff;
+                    float alpha = Mathf.Clamp01(1f - d);
+                    alpha = alpha * alpha * (3f - 2f * alpha);
+                    byte a = (byte)(alpha * 255f);
+                    px[y * size + x] = new Color32(255, 255, 255, a);
+                }
+            }
+
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        public static Texture2D MakeSparkStarTexture()
+        {
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - 31.5f) / 31.5f;
+                    float dy = (y - 31.5f) / 31.5f;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float ang = Mathf.Atan2(dy, dx);
+                    float rays = Mathf.Pow(Mathf.Abs(Mathf.Cos(ang * 3f)), 5f) * 0.55f
+                        + Mathf.Pow(Mathf.Abs(Mathf.Sin(ang * 5f + 0.6f)), 6f) * 0.45f;
+                    float core = Mathf.Exp(-r * r * 11f);
+                    float star = Mathf.Clamp01(1f - r) * rays * Mathf.Exp(-r * 2.2f);
+                    float val = Mathf.Clamp01(core + star);
+                    byte a = (byte)(val * 255f);
+                    px[y * size + x] = new Color32(255, 245, 200, a);
+                }
+            }
+
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        private static Texture2D MakeBloodMistTexture()
+        {
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - 31.5f) / 31.5f;
+                    float dy = (y - 31.5f) / 31.5f;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float ang = Mathf.Atan2(dy, dx);
+                    float splat = 0.72f + 0.25f * Mathf.Sin(ang * 7f) * Mathf.Cos(ang * 3f + 0.8f);
+                    float alpha = Mathf.Clamp01((splat - r) * 2.8f);
+                    byte a = (byte)(alpha * 255f);
+                    px[y * size + x] = new Color32(255, 255, 255, a);
+                }
+            }
+
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
         private static Texture2D MakeBulletHoleTexture()
         {
             const int size = 64;
@@ -939,12 +1226,10 @@ namespace SummerSync.Unity.Weapons
 
                     if (rr < 0.34f)
                     {
-                        // Pitch-black charred entry pit
                         px[y * size + x] = new Color32(10, 10, 12, 245);
                     }
                     else if (rr < 0.56f)
                     {
-                        // Cracked metallic/masonry rim
                         float u = (rr - 0.34f) / 0.22f;
                         byte v = (byte)Mathf.Lerp(32f, 95f, u);
                         byte a = (byte)Mathf.Lerp(230f, 150f, u);
@@ -952,7 +1237,6 @@ namespace SummerSync.Unity.Weapons
                     }
                     else if (rr < 0.88f)
                     {
-                        // Soft radial soot & crack halo
                         float u = (rr - 0.56f) / 0.32f;
                         float crack = Mathf.Pow(Mathf.Abs(Mathf.Sin(ang * 5f + 0.4f)), 8f) * (1f - u);
                         byte a = (byte)(Mathf.Clamp01((1f - u) * 0.42f + crack * 0.45f) * 255f);
@@ -970,27 +1254,13 @@ namespace SummerSync.Unity.Weapons
             return tex;
         }
 
-        private static Texture2D MakeBloodTexture()
-        {
-            const int size = 32;
-            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-            var px = new Color32[size * size];
-            for (int i = 0; i < px.Length; i++)
-            {
-                px[i] = new Color32(150, 16, 16, 255);
-            }
-
-            tex.SetPixels32(px);
-            tex.Apply();
-            return tex;
-        }
-
         public void Dispose()
         {
             RepairAll();
             for (int i = 0; i < puffs.Count; i++)
             {
                 if (puffs[i].Go != null) UnityEngine.Object.Destroy(puffs[i].Go);
+                if (puffs[i].Mat != null) UnityEngine.Object.Destroy(puffs[i].Mat);
             }
             puffs.Clear();
         }
