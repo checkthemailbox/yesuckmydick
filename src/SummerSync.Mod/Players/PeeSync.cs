@@ -20,7 +20,10 @@ namespace SummerSync.Unity.Players
     {
         public const string ImportFolderName = "PeeImages";
         private const string CacheFolderName = "PeeImageCache";
+        private const string SavedImageFile = "pee-image.ssshirt";
         private const int ShapeTexSize = 64;
+        private const long MaxUploadBytes = 24L * 1024 * 1024;
+        private const int MaxUploadSide = 8192;
 
         private readonly Logger log;
         private readonly NetworkManager manager;
@@ -28,6 +31,7 @@ namespace SummerSync.Unity.Players
         private readonly string importFolder;
         private readonly Dictionary<byte, PeeStyle> styles = new Dictionary<byte, PeeStyle>();
         private readonly Dictionary<ulong, Texture2D> remoteTextures = new Dictionary<ulong, Texture2D>();
+        private readonly object uploadLock = new object();
 
         private TallyReplication current;
         private ShirtShare share;
@@ -38,6 +42,8 @@ namespace SummerSync.Unity.Players
         private Texture2D circleTexture;
         private Texture2D squareTexture;
         private string lastImagePath;
+        private string pendingUploadPath;
+        private string pendingUploadError;
         private bool triedDefaultImage;
         private bool reloadRequested;
         private bool told;
@@ -64,7 +70,9 @@ namespace SummerSync.Unity.Players
                 }
             }
 
+            LoadSavedImage();
             ModRuntime.PeeImageReloadRequested += OnReloadRequested;
+            ModRuntime.PeeImageUploadRequested += OnUploadRequested;
         }
 
         public float RainbowHue { get; private set; }
@@ -126,17 +134,51 @@ namespace SummerSync.Unity.Players
         {
             RainbowHue = Mathf.Repeat(Time.realtimeSinceStartup * 0.45f, 1f);
 
+            string uploadPath = null;
+            string uploadError = null;
+            lock (uploadLock)
+            {
+                if (pendingUploadPath != null || pendingUploadError != null)
+                {
+                    uploadPath = pendingUploadPath;
+                    uploadError = pendingUploadError;
+                    pendingUploadPath = null;
+                    pendingUploadError = null;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(uploadError))
+            {
+                ModRuntime.SetPeeStatus("Upload failed: " + uploadError);
+            }
+            else if (!string.IsNullOrEmpty(uploadPath))
+            {
+                ApplyUploadedImage(uploadPath);
+            }
+
             string imagePath;
             PeeStyle local = ModRuntime.ReadLocalPeeSettings(out imagePath);
             bool pathChanged = !string.Equals(imagePath, lastImagePath, StringComparison.Ordinal);
-            if (reloadRequested || pathChanged || (local.Shape == PeeShape.CustomImage && !triedDefaultImage))
+            if (reloadRequested || pathChanged || (local.Shape == PeeShape.CustomImage && myImageBytes == null && !triedDefaultImage))
             {
+                bool explicitReload = reloadRequested;
                 reloadRequested = false;
                 lastImagePath = imagePath;
-                if (local.Shape == PeeShape.CustomImage || !string.IsNullOrEmpty(imagePath))
+                if (explicitReload || !string.IsNullOrEmpty(imagePath) || (local.Shape == PeeShape.CustomImage && myImageBytes == null))
                 {
                     triedDefaultImage = true;
-                    LoadMyImage(ResolveImagePath(imagePath));
+                    string resolved = ResolveImagePath(imagePath);
+                    if (!string.IsNullOrEmpty(resolved))
+                    {
+                        ApplyUploadedImage(resolved);
+                        local = ModRuntime.ReadLocalPeeSettings(out imagePath);
+                    }
+                    else if (explicitReload)
+                    {
+                        ModRuntime.SetPeeStatus(string.IsNullOrEmpty(imagePath)
+                            ? "No image found in PeeImages. Use Upload custom pee image..."
+                            : "Image not found: " + imagePath);
+                    }
                 }
             }
 
@@ -183,6 +225,7 @@ namespace SummerSync.Unity.Players
         public void Dispose()
         {
             ModRuntime.PeeImageReloadRequested -= OnReloadRequested;
+            ModRuntime.PeeImageUploadRequested -= OnUploadRequested;
             if (current != null)
             {
                 current.StateWanted -= OnStateWanted;
@@ -214,25 +257,55 @@ namespace SummerSync.Unity.Players
             reloadRequested = true;
         }
 
-        private void SyncNetwork()
+        private void OnUploadRequested()
         {
-            TallyReplication tallies = manager.Tallies;
-            if (tallies != current)
+            string initialDir = null;
+            if (!string.IsNullOrEmpty(importFolder) && Directory.Exists(importFolder) && HasAnyImage(importFolder))
             {
-                if (current != null)
+                initialDir = importFolder;
+            }
+            else
+            {
+                try
                 {
-                    current.StateWanted -= OnStateWanted;
+                    initialDir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                }
+                catch (Exception)
+                {
                 }
 
-                current = tallies;
-                styles.Clear();
-                told = false;
-                if (current != null)
+                if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
                 {
-                    current.StateWanted += OnStateWanted;
+                    initialDir = importFolder;
                 }
             }
 
+            bool opened = FilePicker.OpenImage(
+                initialDir,
+                path =>
+                {
+                    lock (uploadLock)
+                    {
+                        pendingUploadPath = path;
+                        pendingUploadError = null;
+                    }
+                },
+                err =>
+                {
+                    lock (uploadLock)
+                    {
+                        pendingUploadError = err;
+                    }
+                });
+
+            if (opened)
+            {
+                ModRuntime.SetPeeStatus("Opening image picker...");
+            }
+        }
+
+        private void SyncNetwork()
+        {
             ShirtShare shirts = manager.Shirts;
             if (shirts != share)
             {
@@ -248,6 +321,29 @@ namespace SummerSync.Unity.Players
                     if (myImageBytes != null)
                     {
                         share.Keep(myImageBytes);
+                    }
+                }
+            }
+
+            TallyReplication tallies = manager.Tallies;
+            if (tallies != current)
+            {
+                if (current != null)
+                {
+                    current.StateWanted -= OnStateWanted;
+                }
+
+                current = tallies;
+                styles.Clear();
+                told = false;
+                if (current != null)
+                {
+                    current.StateWanted += OnStateWanted;
+                    var known = new List<KeyValuePair<string, int[]>>();
+                    current.ReadKnown(known);
+                    for (int i = 0; i < known.Count; i++)
+                    {
+                        OnStateWanted(known[i].Key, known[i].Value);
                     }
                 }
             }
@@ -415,24 +511,93 @@ namespace SummerSync.Unity.Players
             return null;
         }
 
-        private void LoadMyImage(string resolvedPath)
+        private static bool HasAnyImage(string directory)
         {
-            if (string.IsNullOrEmpty(resolvedPath))
+            try
             {
-                myImageId = 0;
-                myImageBytes = null;
-                DestroyTexture(ref myImageTexture);
+                string[] files = Directory.GetFiles(directory);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string ext = Path.GetExtension(files[i]);
+                    if (string.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return false;
+        }
+
+        private void LoadSavedImage()
+        {
+            if (string.IsNullOrEmpty(folder))
+            {
                 return;
             }
 
-            var canvas = new ShirtCanvas(PeeStyle.CustomImageSize);
-            string result = ShirtPainter.ImportInto(canvas, resolvedPath, ShirtCanvas.Front, log);
-            if (canvas.IsEmpty)
+            try
             {
-                log.Warning(LogCategory.Player, "Custom pee image could not be loaded: " + result);
-                myImageId = 0;
-                myImageBytes = null;
+                string path = Path.Combine(folder, SavedImageFile);
+                if (!File.Exists(path) || new FileInfo(path).Length > ShirtCodec.MaxBytes)
+                {
+                    return;
+                }
+
+                byte[] bytes = File.ReadAllBytes(path);
+                ShirtCanvas canvas;
+                string problem;
+                if (!ShirtCodec.TryDecode(bytes, out canvas, out problem))
+                {
+                    log.Warning(LogCategory.Player, "Saved custom pee image '" + path + "' could not be read: " + problem + ".");
+                    return;
+                }
+
+                myImageId = Fnv1a.Hash64(bytes);
+                myImageBytes = bytes;
                 DestroyTexture(ref myImageTexture);
+                myImageTexture = CanvasToTexture(canvas);
+                ModRuntime.SetPeeStatus("Custom pee image ready (" + canvas.Size + "x" + canvas.Size + ", synced to everyone).");
+            }
+            catch (Exception exception)
+            {
+                log.Warning(LogCategory.Player, "Could not read saved custom pee image: " + exception.Message);
+            }
+        }
+
+        private void SaveMyImage(byte[] bytes)
+        {
+            if (string.IsNullOrEmpty(folder) || bytes == null)
+            {
+                return;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(folder);
+                File.WriteAllBytes(Path.Combine(folder, SavedImageFile), bytes);
+            }
+            catch (Exception exception)
+            {
+                log.Warning(LogCategory.Player, "Could not save custom pee image: " + exception.Message);
+            }
+        }
+
+        private void ApplyUploadedImage(string path)
+        {
+            ShirtCanvas canvas;
+            string error;
+            int srcWidth;
+            int srcHeight;
+            if (!ImportAndResizeImage(path, out canvas, out error, out srcWidth, out srcHeight))
+            {
+                log.Warning(LogCategory.Player, "Custom pee image could not be loaded: " + error);
+                ModRuntime.SetPeeStatus("Upload failed: " + error);
                 return;
             }
 
@@ -442,12 +607,99 @@ namespace SummerSync.Unity.Players
             myImageBytes = bytes;
             DestroyTexture(ref myImageTexture);
             myImageTexture = CanvasToTexture(canvas);
+            SaveMyImage(bytes);
             if (share != null)
             {
                 share.Keep(myImageBytes);
             }
 
-            log.Info(LogCategory.Player, "Custom pee image ready (" + bytes.Length + " bytes, " + id.ToString("x16", CultureInfo.InvariantCulture) + ").");
+            string label = Path.GetFileName(path) ?? string.Empty;
+            lastImagePath = label;
+            triedDefaultImage = true;
+            reloadRequested = false;
+            ModRuntime.ActivateCustomPeeImage(label);
+            ModRuntime.SetPeeStatus("Uploaded '" + label + "' (" + srcWidth + "x" + srcHeight + " -> 64x64) - synced to everyone.");
+            told = false;
+            log.Info(LogCategory.Player, "Custom pee image '" + label + "' ready (" + srcWidth + "x" + srcHeight + " -> 64x64, " + bytes.Length + " bytes, " + id.ToString("x16", CultureInfo.InvariantCulture) + ").");
+        }
+
+        private static bool ImportAndResizeImage(string path, out ShirtCanvas canvas, out string error, out int width, out int height)
+        {
+            canvas = null;
+            width = 0;
+            height = 0;
+            Texture2D picture = null;
+            try
+            {
+                var file = new FileInfo(path);
+                if (!file.Exists)
+                {
+                    error = "File not found.";
+                    return false;
+                }
+
+                if (file.Length > MaxUploadBytes)
+                {
+                    error = "'" + file.Name + "' is larger than 24 MB.";
+                    return false;
+                }
+
+                picture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                if (!picture.LoadImage(File.ReadAllBytes(path)) || picture.width < 1 || picture.height < 1)
+                {
+                    error = "'" + file.Name + "' could not be read as PNG/JPG.";
+                    return false;
+                }
+
+                if (picture.width > MaxUploadSide || picture.height > MaxUploadSide)
+                {
+                    error = "'" + file.Name + "' is larger than 8192 pixels.";
+                    return false;
+                }
+
+                width = picture.width;
+                height = picture.height;
+                Color32[] pixels = picture.GetPixels32();
+                var rgba = new byte[width * height * 4];
+                for (int row = 0; row < height; row++)
+                {
+                    int from = (height - 1 - row) * width;
+                    int to = row * width * 4;
+                    for (int col = 0; col < width; col++, to += 4)
+                    {
+                        Color32 px = pixels[from + col];
+                        rgba[to] = px.r;
+                        rgba[to + 1] = px.g;
+                        rgba[to + 2] = px.b;
+                        rgba[to + 3] = px.a;
+                    }
+                }
+
+                canvas = new ShirtCanvas(PeeStyle.CustomImageSize);
+                canvas.Import(ShirtCanvas.Front, rgba, width, height);
+                if (canvas.IsEmpty)
+                {
+                    error = "'" + file.Name + "' has no visible pixels.";
+                    canvas = null;
+                    return false;
+                }
+
+                error = null;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = exception.Message;
+                canvas = null;
+                return false;
+            }
+            finally
+            {
+                if (picture != null)
+                {
+                    UnityEngine.Object.Destroy(picture);
+                }
+            }
         }
 
         private static Texture2D CanvasToTexture(ShirtCanvas canvas)

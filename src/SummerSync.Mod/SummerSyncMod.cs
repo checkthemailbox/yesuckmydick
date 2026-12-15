@@ -44,6 +44,7 @@ namespace SummerSync.Unity
         private SettingsCheckBox peeRgb;
         private SettingsDropDownList peeShape;
         private SettingsTextBox peeCustomImage;
+        private SettingsText peeStatus;
         private SettingsKeybind toggleOverlay;
         private bool started;
 
@@ -106,10 +107,11 @@ namespace SummerSync.Unity
             peeColor = Settings.AddColorPickerRGB("peeColor", "Pee color", new Color32(217, 8, 8, 255), null, true);
             peeRgb = Settings.AddCheckBox("peeRgb", "RGB rainbow pee", false, null, true);
             peeShape = Settings.AddDropDownList("peeShape", "Pee shape", PeeStyle.ShapeNames, 0, null, true);
-            peeCustomImage = Settings.AddTextBox("peeCustomImage", "Custom pee image (file in PeeImages or full path)", string.Empty, "Leave blank for first image in PeeImages", true);
-            Settings.AddButton("Apply / reload custom pee image", ModRuntime.RequestPeeImageReload, true);
-            Settings.AddText("Put PNG or JPG files in Mods/Config/Mod Settings/SummerSync/PeeImages. Custom pee settings and images sync to other players.", true);
-            ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage);
+            Settings.AddButton("Upload custom pee image...", ModRuntime.RequestPeeImageUpload, true);
+            peeStatus = Settings.AddText("Upload any PNG or JPG (auto-resized to 64x64 and synced to all players).", true);
+            peeCustomImage = Settings.AddTextBox("peeCustomImage", "Custom pee image (optional path or PeeImages file)", string.Empty, "Leave blank or use Upload button above", true);
+            Settings.AddButton("Apply / reload from path", ModRuntime.RequestPeeImageReload, true);
+            ModRuntime.UsePeeSettings(peeLength, peeThickness, peeColor, peeRgb, peeShape, peeCustomImage, peeStatus);
             toggleOverlay = Keybind.Add("toggleOverlay", Edition.Developer ? "Toggle debug overlay" : "Toggle connection info", KeyCode.F8);
             MigrateSavedChatKeybind();
             ModRuntime.ChatKey = Keybind.Add("chat", "Chat: write a line (Enter sends, Esc closes)", Players.ChatBox.DefaultKey);

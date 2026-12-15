@@ -143,13 +143,26 @@ namespace SummerSync.Unity
         private static SettingsCheckBox peeRgb;
         private static SettingsDropDownList peeShape;
         private static SettingsTextBox peeCustomImage;
+        private static SettingsText peeStatus;
 
         /// <summary>Raised when the user presses the custom pee image reload button in mod settings.</summary>
         public static event Action PeeImageReloadRequested;
 
+        /// <summary>Raised when the user presses the upload custom pee image button in mod settings.</summary>
+        public static event Action PeeImageUploadRequested;
+
         public static void RequestPeeImageReload()
         {
             Action handler = PeeImageReloadRequested;
+            if (handler != null)
+            {
+                handler();
+            }
+        }
+
+        public static void RequestPeeImageUpload()
+        {
+            Action handler = PeeImageUploadRequested;
             if (handler != null)
             {
                 handler();
@@ -162,7 +175,8 @@ namespace SummerSync.Unity
             SettingsColorPicker color,
             SettingsCheckBox rgb,
             SettingsDropDownList shape,
-            SettingsTextBox customImage)
+            SettingsTextBox customImage,
+            SettingsText status)
         {
             peeLength = length;
             peeThickness = thickness;
@@ -170,6 +184,28 @@ namespace SummerSync.Unity
             peeRgb = rgb;
             peeShape = shape;
             peeCustomImage = customImage;
+            peeStatus = status;
+        }
+
+        public static void SetPeeStatus(string message)
+        {
+            if (peeStatus != null)
+            {
+                peeStatus.SetValue(message ?? string.Empty);
+            }
+        }
+
+        public static void ActivateCustomPeeImage(string label)
+        {
+            if (peeShape != null)
+            {
+                peeShape.SetSelectedItemIndex((int)Core.Players.PeeShape.CustomImage);
+            }
+
+            if (peeCustomImage != null)
+            {
+                peeCustomImage.SetValue(label ?? string.Empty);
+            }
         }
 
         public static Core.Players.PeeStyle ReadLocalPeeSettings(out string imagePath)

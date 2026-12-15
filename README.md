@@ -31,10 +31,10 @@ URL for new tracks. Everyone needs the same manifest and exact encoded files.
 
 In MSCLoader's SummerSync mod settings you can adjust pee **length**,
 **thickness**, **color**, **RGB rainbow mode**, and **shape** (`Default`,
-`Circle`, `Square`, or `Custom image`). To use a custom image, drop a PNG or
-JPG file into `Mods/Config/Mod Settings/SummerSync/PeeImages` (or enter its
-filename or full path in the setting) and click **Apply / reload custom pee
-image**. All pee settings and custom images sync to other players automatically.
+`Circle`, `Square`, or `Custom image`). Click **Upload custom pee image...**
+to pick any PNG or JPG from your computer; SummerSync automatically resizes it
+to `64x64`, switches to `Custom image`, saves it, and syncs all pee settings
+and custom images to everyone in the session.
 
 ## Multiplayer chat
 
