@@ -7,9 +7,9 @@ namespace SummerSync.Core.Tests.Weapons
     public sealed class WeaponStateTests
     {
         [Fact]
-        public void CatalogHasAllSixWeaponsWithPositiveMagazines()
+        public void CatalogHasAllElevenWeaponsWithPositiveMagazines()
         {
-            Assert.Equal(6, WeaponCatalog.All.Length);
+            Assert.Equal(11, WeaponCatalog.All.Length);
             foreach (WeaponSpec spec in WeaponCatalog.All)
             {
                 Assert.True(spec.MagSize > 0);
@@ -83,11 +83,41 @@ namespace SummerSync.Core.Tests.Weapons
             Assert.True(loadout.Cycle(1));
             Assert.Equal(WeaponId.Vape, loadout.Active);
             Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.Sniper, loadout.Active);
+            Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.GrenadeLauncher, loadout.Active);
+            Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.Widowmaker, loadout.Active);
+            Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.Flamethrower, loadout.Active);
+            Assert.True(loadout.Cycle(1));
+            Assert.Equal(WeaponId.PhysicsGun, loadout.Active);
+            Assert.True(loadout.Cycle(1));
             Assert.Equal(WeaponId.Pistol, loadout.Active);
             Assert.True(loadout.Cycle(-1));
-            Assert.Equal(WeaponId.Vape, loadout.Active);
-            Assert.True(loadout.Cycle(-1));
-            Assert.Equal(WeaponId.Rpg, loadout.Active);
+            Assert.Equal(WeaponId.PhysicsGun, loadout.Active);
+        }
+
+        [Fact]
+        public void NewWeaponsWireRoundTrip()
+        {
+            foreach (WeaponId wid in new[] { WeaponId.Sniper, WeaponId.GrenadeLauncher, WeaponId.Widowmaker, WeaponId.Flamethrower, WeaponId.PhysicsGun })
+            {
+                var src = new WeaponWireState
+                {
+                    Weapon = wid,
+                    ShotSequence = 17,
+                    Reloading = false,
+                    Inhaling = true,
+                    AimX = 0.1f,
+                    AimY = 0.0f,
+                    AimZ = 0.995f,
+                };
+                WeaponWireState dst;
+                Assert.True(WeaponWire.TryDecode(WeaponWire.Encode(src), out dst));
+                Assert.Equal(wid, dst.Weapon);
+                Assert.True(dst.Inhaling);
+            }
         }
 
         [Fact]

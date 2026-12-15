@@ -330,7 +330,7 @@ namespace SummerSync.Core.Weapons
             }
 
             int rawWeapon = values[0];
-            if (rawWeapon < 0 || rawWeapon > (int)WeaponId.Vape)
+            if (rawWeapon < 0 || rawWeapon > (int)WeaponId.PhysicsGun)
             {
                 rawWeapon = 0;
             }

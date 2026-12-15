@@ -29,6 +29,12 @@ namespace SummerSync.Unity.Weapons
         private static AudioClip npcDeath;
         private static AudioClip vapeInhale;
         private static AudioClip vapeExhale;
+        private static AudioClip sniperShot;
+        private static AudioClip grenadeLaunch;
+        private static AudioClip widowmakerShot;
+        private static AudioClip flameLoop;
+        private static AudioClip physGunLoop;
+        private static AudioClip physGunFreeze;
 
         public static AudioClip ShotFor(WeaponId id)
         {
@@ -40,6 +46,9 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Shotgun: return shotgunShot;
                 case WeaponId.Rifle: return rifleShot;
                 case WeaponId.Rpg: return rpgLaunch;
+                case WeaponId.Sniper: return sniperShot;
+                case WeaponId.GrenadeLauncher: return grenadeLaunch;
+                case WeaponId.Widowmaker: return widowmakerShot;
                 default: return pistolShot;
             }
         }
@@ -54,6 +63,10 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Shotgun: return shotgunReload;
                 case WeaponId.Rifle: return rifleReload;
                 case WeaponId.Rpg: return rpgReload;
+                case WeaponId.Sniper: return rifleReload;
+                case WeaponId.GrenadeLauncher: return shotgunReload;
+                case WeaponId.Widowmaker: return rpgReload;
+                case WeaponId.Flamethrower: return rpgReload;
                 default: return pistolReload;
             }
         }
@@ -81,6 +94,21 @@ namespace SummerSync.Unity.Weapons
         public static AudioClip VapeExhale
         {
             get { EnsureLoaded(); return vapeExhale; }
+        }
+
+        public static AudioClip FlameLoop
+        {
+            get { EnsureLoaded(); return flameLoop; }
+        }
+
+        public static AudioClip PhysGunLoop
+        {
+            get { EnsureLoaded(); return physGunLoop; }
+        }
+
+        public static AudioClip PhysGunFreeze
+        {
+            get { EnsureLoaded(); return physGunFreeze; }
         }
 
         private static void EnsureLoaded()
@@ -114,6 +142,18 @@ namespace SummerSync.Unity.Weapons
             vapeInhale = LoadEmbeddedWav("SummerSync.sounds.vape_inhale.wav", "ss_vape_inhale")
                 ?? dryClick;
             vapeExhale = LoadEmbeddedWav("SummerSync.sounds.vape_exhale.wav", "ss_vape_exhale")
+                ?? dryClick;
+            sniperShot = LoadEmbeddedWav("SummerSync.sounds.gun_sniper.wav", "ss_sniper_shot")
+                ?? rifleShot;
+            grenadeLaunch = LoadEmbeddedWav("SummerSync.sounds.gun_grenade_launch.wav", "ss_gl_shot")
+                ?? rpgLaunch;
+            widowmakerShot = LoadEmbeddedWav("SummerSync.sounds.gun_widowmaker.wav", "ss_widow_shot")
+                ?? smgShot;
+            flameLoop = LoadEmbeddedWav("SummerSync.sounds.gun_flame_loop.wav", "ss_flame_loop")
+                ?? vapeInhale;
+            physGunLoop = LoadEmbeddedWav("SummerSync.sounds.gun_physgun_loop.wav", "ss_physgun_loop")
+                ?? vapeInhale;
+            physGunFreeze = LoadEmbeddedWav("SummerSync.sounds.gun_physgun_freeze.wav", "ss_physgun_freeze")
                 ?? dryClick;
         }
 

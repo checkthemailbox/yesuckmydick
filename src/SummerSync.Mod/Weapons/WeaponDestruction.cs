@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HutongGames.PlayMaker;
 using SummerSync.Unity.Assets;
+using SummerSync.Unity.Players;
 using SummerSync.Unity.World;
 using UnityEngine;
 
@@ -19,9 +20,12 @@ namespace SummerSync.Unity.Weapons
         private const int MaxBulletHoles = 180;
         private const int MaxDebrisChunks = 90;
         private const int MaxCraters = 32;
-        private const int MaxPuffs = 240;
+        private const int MaxPuffs = 480;
+        private const int MaxWorldFires = 36;
+        private const int MaxBurnMarks = 96;
 
         private readonly Queue<GameObject> bulletHoles = new Queue<GameObject>();
+        private readonly Queue<GameObject> burnMarks = new Queue<GameObject>();
         private readonly Queue<GameObject> craters = new Queue<GameObject>();
         private readonly List<DebrisPiece> debris = new List<DebrisPiece>();
         private readonly List<BillboardPuff> puffs = new List<BillboardPuff>();
@@ -49,11 +53,14 @@ namespace SummerSync.Unity.Weapons
         private Texture2D bloodMistTex;
         private Texture2D[] vapeSmokeTex;
         private Material bulletHoleMat;
+        private Material burnMarkMat;
         private Material craterPitMat;
         private Material craterRimMat;
         private Material dirtMat;
         private Mesh craterMesh;
         private Mesh craterRimMesh;
+        private Mesh particleQuadMesh;
+        private int vapeStepCounter;
 
         public float CameraShake { get; private set; }
 
@@ -94,8 +101,24 @@ namespace SummerSync.Unity.Weapons
         private sealed class FireEmitter
         {
             public Transform Anchor;
+            public Vector3 LocalOffset;
+            public Vector3 WorldPos;
+            public float Radius;
             public float Remaining;
+            public float BurnElapsed;
             public float NextPuff;
+            public float NextDamage;
+            public float NextSpread;
+            public bool DealsDamage;
+            public bool IsGround;
+            public bool IsCar;
+            public bool IsDestructible;
+            public bool DestroyedByFire;
+            public Collider TargetCollider;
+            public RoamingNpcHitbox Roamer;
+            public Transform NativeNpc;
+            public GameObject LightObj;
+            public Light Light;
         }
 
         private struct DisabledTarget
@@ -179,7 +202,8 @@ namespace SummerSync.Unity.Weapons
                 if (p.Mat != null)
                 {
                     float fadeIn = p.FadeIn > 0.001f ? Mathf.Clamp01(p.Age / p.FadeIn) : 1f;
-                    float fadeOut = (1f - u) * (1f - u);
+                    float rem = Mathf.Clamp01(1f - u);
+                    float fadeOut = p.CurlAmp > 0.001f ? (rem * Mathf.Sqrt(rem)) : (rem * rem);
                     Color c = p.BaseColor;
                     c.a *= fadeIn * fadeOut;
                     p.Mat.SetColor(p.ColorProp, c);
@@ -201,41 +225,129 @@ namespace SummerSync.Unity.Weapons
             {
                 FireEmitter f = fires[i];
                 f.Remaining -= dt;
-                if (f.Anchor == null || f.Remaining <= 0f)
+                f.BurnElapsed += dt;
+                bool anchorLost = !f.IsGround && f.Anchor == null;
+                if (anchorLost || f.Remaining <= 0f)
                 {
+                    if (f.LightObj != null) UnityEngine.Object.Destroy(f.LightObj);
                     fires.RemoveAt(i);
                     continue;
+                }
+
+                Vector3 pos = (!f.IsGround && f.Anchor != null)
+                    ? f.Anchor.TransformPoint(f.LocalOffset)
+                    : f.WorldPos;
+                f.WorldPos = pos;
+
+                if (f.LightObj != null)
+                {
+                    f.LightObj.transform.position = pos + Vector3.up * 0.45f;
+                    if (f.Light != null)
+                    {
+                        float fade = Mathf.Clamp01(f.Remaining * 0.6f);
+                        float flicker = 0.78f + 0.32f * Mathf.Sin(Time.time * 23f + i * 2.1f) * Mathf.Cos(Time.time * 13.7f + i);
+                        f.Light.intensity = (f.IsCar ? 3.8f : 2.3f) * flicker * fade;
+                    }
                 }
 
                 f.NextPuff -= dt;
                 if (f.NextPuff <= 0f)
                 {
-                    f.NextPuff = 0.14f;
-                    Vector3 at = f.Anchor.position + Vector3.up * 0.45f + UnityEngine.Random.insideUnitSphere * 0.45f;
+                    f.NextPuff = f.IsCar ? 0.085f : 0.095f;
+                    float rad = f.Radius > 0.05f ? f.Radius : 0.42f;
+                    Vector3 at = pos + new Vector3(
+                        UnityEngine.Random.Range(-rad, rad),
+                        UnityEngine.Random.Range(0.02f, rad * 0.65f),
+                        UnityEngine.Random.Range(-rad, rad));
+
+                    // Hot bright inner flame core (yellow-orange additive)
                     SpawnBillboard(
                         at,
-                        Vector3.up * UnityEngine.Random.Range(1.6f, 2.8f) + UnityEngine.Random.insideUnitSphere * 0.35f,
-                        -0.2f,
-                        1.4f,
-                        0.45f,
-                        1.85f,
-                        1.5f,
-                        new Color(0.14f, 0.14f, 0.13f, 0.55f),
-                        false,
+                        Vector3.up * UnityEngine.Random.Range(1.25f, 2.55f) + UnityEngine.Random.insideUnitSphere * 0.35f,
+                        -0.65f,
+                        1.8f,
+                        0.22f + rad * 0.45f,
+                        0.52f + rad * 0.95f,
+                        UnityEngine.Random.Range(0.30f, 0.52f),
+                        new Color(1.0f, UnityEngine.Random.Range(0.36f, 0.68f), 0.06f, 0.92f),
+                        true,
                         softCloudTex);
-                    if (UnityEngine.Random.value < 0.65f)
+
+                    // Rolling dark fire smoke + occasional glowing rising embers
+                    if (UnityEngine.Random.value < 0.62f)
                     {
                         SpawnBillboard(
-                            at,
-                            Vector3.up * UnityEngine.Random.Range(1.0f, 2.0f),
-                            -0.4f,
-                            2.0f,
-                            0.35f,
-                            0.72f,
-                            0.38f,
-                            new Color(1.0f, 0.48f, 0.08f, 0.80f),
-                            true,
+                            at + Vector3.up * 0.25f,
+                            Vector3.up * UnityEngine.Random.Range(1.6f, 3.1f) + UnityEngine.Random.insideUnitSphere * 0.45f,
+                            -0.22f,
+                            1.25f,
+                            0.36f + rad * 0.45f,
+                            1.55f + rad * 1.45f,
+                            UnityEngine.Random.Range(1.4f, 2.4f),
+                            new Color(0.11f, 0.10f, 0.10f, 0.58f),
+                            false,
                             softCloudTex);
+                    }
+                    if (UnityEngine.Random.value < 0.30f)
+                    {
+                        SpawnBillboard(
+                            at + Vector3.up * 0.12f,
+                            Vector3.up * UnityEngine.Random.Range(2.2f, 4.4f) + UnityEngine.Random.insideUnitSphere * 1.1f,
+                            0.5f,
+                            1.2f,
+                            0.06f,
+                            0.015f,
+                            UnityEngine.Random.Range(0.45f, 0.95f),
+                            new Color(1.0f, 0.72f, 0.16f, 0.95f),
+                            true,
+                            sparkTex);
+                    }
+                }
+
+                // Continuous fire burn damage on NPCs, cars, and destructible house/prop pieces!
+                if (f.DealsDamage)
+                {
+                    f.NextDamage -= dt;
+                    if (f.NextDamage <= 0f)
+                    {
+                        f.NextDamage = 0.40f;
+                        if (f.Roamer != null)
+                        {
+                            f.Roamer.TakeBullet(pos, Vector3.up, 18f, 8f);
+                        }
+                        else if (f.NativeNpc != null)
+                        {
+                            DamageNativeNpc(f.NativeNpc, pos, Vector3.up, 18f, 8f);
+                        }
+                        else if (f.IsCar && !f.DestroyedByFire && f.BurnElapsed >= 4.5f && f.Anchor != null)
+                        {
+                            f.DestroyedByFire = true;
+                            Transform ws = f.Anchor.Find("Windshield");
+                            if (ws != null)
+                            {
+                                PlayMakerFSM[] fsms = ws.GetComponents<PlayMakerFSM>();
+                                for (int m = 0; m < fsms.Length; m++)
+                                {
+                                    FsmBool damaged = fsms[m].FsmVariables.FindFsmBool("Damaged");
+                                    if (damaged != null) damaged.Value = true;
+                                    fsms[m].SendEvent("BREAK");
+                                }
+                            }
+                            SpawnSparks(pos + Vector3.up * 0.3f, Vector3.up, 10);
+                        }
+                        else if (f.IsDestructible && !f.DestroyedByFire && f.BurnElapsed >= 4.2f && f.TargetCollider != null)
+                        {
+                            f.DestroyedByFire = true;
+                            BurnDownDestructiblePiece(f.TargetCollider, pos);
+                        }
+                    }
+
+                    // Spread fire to nearby flammable props/trees/cars/NPCs!
+                    f.NextSpread -= dt;
+                    if (f.NextSpread <= 0f && fires.Count < MaxWorldFires)
+                    {
+                        f.NextSpread = 2.6f;
+                        TrySpreadFireFrom(f, pos);
                     }
                 }
             }
@@ -296,86 +408,121 @@ namespace SummerSync.Unity.Weapons
                 softCloudTex);
         }
 
-        /// <summary>Delicate wispy vapor curling softly off the vape drip tip while inhaling.</summary>
+        /// <summary>Visible curling vapor wisps rising softly off the vape drip tip while inhaling.</summary>
         public void SpawnVapeTipWisp(Vector3 tipPos)
         {
             EnsureAssets();
-            Texture2D tex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
-            Color vapor = SampleAmbientVaporColor(0.11f);
-            SpawnVapeBillboard(
-                tipPos + UnityEngine.Random.insideUnitSphere * 0.012f,
-                Vector3.up * UnityEngine.Random.Range(0.18f, 0.36f) + UnityEngine.Random.insideUnitSphere * 0.08f,
-                -0.08f,
-                1.6f,
-                0.035f,
-                0.24f,
-                UnityEngine.Random.Range(1.0f, 1.55f),
-                0.12f,
-                0.14f,
-                vapor,
-                tex);
+            for (int i = 0; i < 2; i++)
+            {
+                Texture2D tex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
+                SpawnVapeBillboard(
+                    tipPos + UnityEngine.Random.insideUnitSphere * 0.016f,
+                    Vector3.up * UnityEngine.Random.Range(0.24f, 0.48f) + UnityEngine.Random.insideUnitSphere * 0.11f,
+                    -0.12f,
+                    1.45f,
+                    0.055f,
+                    UnityEngine.Random.Range(0.28f, 0.42f),
+                    UnityEngine.Random.Range(1.25f, 1.95f),
+                    0.08f,
+                    UnityEngine.Random.Range(0.16f, 0.28f),
+                    0.26f,
+                    tex);
+            }
         }
 
         /// <summary>
-        /// Emits layered, curling multi-octave fBM vapor clouds (inner dense core + outer wispy tendrils)
-        /// that stream smoothly out of the player's mouth, slow down in the air, curl with gentle
-        /// turbulence, rise buoyantly, and softly dissolve without any blocky edges.
+        /// Emits dense, multi-layered curling domain-warped fBM vapor clouds (mouth jet core +
+        /// billowing volumetric body + lingering hotbox tendrils) that stream realistically out of the
+        /// player's mouth, swirl with gentle 3D turbulence, rise buoyantly, and slowly dissolve with zero blocky edges.
         /// </summary>
         public void SpawnVapeExhaleStep(Vector3 mouthPos, Vector3 forward, Vector3 right, Vector3 up, float strength, float progress)
         {
             EnsureAssets();
-            float clampedStr = Mathf.Clamp(strength, 0.25f, 1.0f);
-            float jetScale = Mathf.Lerp(1.0f, 0.48f, progress);
-            float baseSpeed = Mathf.Lerp(1.85f, 3.35f, clampedStr) * jetScale;
+            vapeStepCounter++;
+            float clampedStr = Mathf.Clamp(strength, 0.28f, 1.0f);
+            float jetScale = Mathf.Lerp(1.05f, 0.42f, progress);
+            float baseSpeed = Mathf.Lerp(1.95f, 3.55f, clampedStr) * jetScale;
 
-            // Layer 1: Inner creamy volumetric core puff
+            // Layer 1: Dense creamy volumetric core jet pouring from the mouth
             Texture2D coreTex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
             Vector3 spread1 = right * UnityEngine.Random.Range(-0.18f, 0.18f)
                 + up * UnityEngine.Random.Range(-0.12f, 0.14f);
             Vector3 vel1 = (forward + spread1).normalized * (baseSpeed * UnityEngine.Random.Range(0.85f, 1.15f))
-                + Vector3.up * UnityEngine.Random.Range(0.06f, 0.18f);
-            float coreAlpha = Mathf.Lerp(0.13f, 0.24f, clampedStr) * Mathf.Lerp(1.0f, 0.65f, progress);
+                + Vector3.up * UnityEngine.Random.Range(0.08f, 0.22f);
+            float coreAlpha = Mathf.Lerp(0.32f, 0.50f, clampedStr) * Mathf.Lerp(1.0f, 0.62f, progress);
             SpawnVapeBillboard(
-                mouthPos + spread1 * 0.10f,
+                mouthPos + spread1 * 0.08f,
                 vel1,
-                -UnityEngine.Random.Range(0.08f, 0.18f),
-                UnityEngine.Random.Range(1.75f, 2.35f),
-                Mathf.Lerp(0.085f, 0.135f, clampedStr),
-                Mathf.Lerp(0.62f, 1.18f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.20f),
-                Mathf.Lerp(3.2f, 5.4f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.15f),
-                0.16f,
-                UnityEngine.Random.Range(0.18f, 0.36f),
-                SampleAmbientVaporColor(coreAlpha),
+                -UnityEngine.Random.Range(0.12f, 0.22f),
+                UnityEngine.Random.Range(1.55f, 2.10f),
+                Mathf.Lerp(0.14f, 0.22f, clampedStr),
+                Mathf.Lerp(1.05f, 1.85f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.18f),
+                Mathf.Lerp(4.6f, 6.8f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.15f),
+                0.09f,
+                UnityEngine.Random.Range(0.24f, 0.46f),
+                coreAlpha,
                 coreTex);
 
-            // Layer 2: Wider feathered wispy curling outer halo
+            // Layer 2: Wide billowing swirling outer cloud body
             Texture2D wispTex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
-            Vector3 spread2 = right * UnityEngine.Random.Range(-0.36f, 0.36f)
+            Vector3 spread2 = right * UnityEngine.Random.Range(-0.38f, 0.38f)
                 + up * UnityEngine.Random.Range(-0.22f, 0.28f);
-            Vector3 vel2 = (forward + spread2).normalized * (baseSpeed * UnityEngine.Random.Range(0.60f, 0.92f))
-                + Vector3.up * UnityEngine.Random.Range(0.12f, 0.28f);
-            float wispAlpha = Mathf.Lerp(0.08f, 0.16f, clampedStr) * Mathf.Lerp(1.0f, 0.55f, progress);
+            Vector3 vel2 = (forward + spread2).normalized * (baseSpeed * UnityEngine.Random.Range(0.58f, 0.92f))
+                + Vector3.up * UnityEngine.Random.Range(0.14f, 0.32f);
+            float wispAlpha = Mathf.Lerp(0.20f, 0.34f, clampedStr) * Mathf.Lerp(1.0f, 0.55f, progress);
             SpawnVapeBillboard(
-                mouthPos + spread2 * 0.16f,
+                mouthPos + spread2 * 0.15f,
                 vel2,
-                -UnityEngine.Random.Range(0.12f, 0.24f),
-                UnityEngine.Random.Range(1.45f, 2.05f),
-                Mathf.Lerp(0.12f, 0.19f, clampedStr),
-                Mathf.Lerp(0.88f, 1.55f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.22f),
-                Mathf.Lerp(3.8f, 6.2f, clampedStr) * UnityEngine.Random.Range(0.85f, 1.18f),
-                0.20f,
-                UnityEngine.Random.Range(0.28f, 0.52f),
-                SampleAmbientVaporColor(wispAlpha),
+                -UnityEngine.Random.Range(0.14f, 0.26f),
+                UnityEngine.Random.Range(1.30f, 1.85f),
+                Mathf.Lerp(0.20f, 0.30f, clampedStr),
+                Mathf.Lerp(1.45f, 2.45f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.22f),
+                Mathf.Lerp(5.4f, 8.2f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.18f),
+                0.14f,
+                UnityEngine.Random.Range(0.34f, 0.62f),
+                wispAlpha,
                 wispTex);
+
+            // Layer 3: Lingering slow-drifting hotbox mist tendrils (every other step)
+            if ((vapeStepCounter & 1) == 0)
+            {
+                Texture2D mistTex = vapeSmokeTex[UnityEngine.Random.Range(0, vapeSmokeTex.Length)];
+                Vector3 spread3 = right * UnityEngine.Random.Range(-0.52f, 0.52f)
+                    + up * UnityEngine.Random.Range(-0.28f, 0.36f);
+                Vector3 vel3 = (forward + spread3).normalized * (baseSpeed * UnityEngine.Random.Range(0.35f, 0.65f))
+                    + Vector3.up * UnityEngine.Random.Range(0.18f, 0.38f);
+                float mistAlpha = Mathf.Lerp(0.13f, 0.22f, clampedStr) * Mathf.Lerp(1.0f, 0.60f, progress);
+                SpawnVapeBillboard(
+                    mouthPos + spread3 * 0.22f,
+                    vel3,
+                    -UnityEngine.Random.Range(0.10f, 0.20f),
+                    UnityEngine.Random.Range(1.10f, 1.55f),
+                    Mathf.Lerp(0.28f, 0.40f, clampedStr),
+                    Mathf.Lerp(1.95f, 3.05f, clampedStr) * UnityEngine.Random.Range(0.88f, 1.22f),
+                    Mathf.Lerp(6.8f, 9.6f, clampedStr) * UnityEngine.Random.Range(0.90f, 1.15f),
+                    0.22f,
+                    UnityEngine.Random.Range(0.40f, 0.72f),
+                    mistAlpha,
+                    mistTex);
+            }
         }
 
-        private static Color SampleAmbientVaporColor(float alpha)
+        private static Color SampleAmbientVaporColor(float alpha, bool usesTintColor)
         {
-            // Particles/Alpha Blended doubles RGB, so ~0.46..0.52 produces realistic natural white-silver vapor
-            // that adapts smoothly to MSC's daylight vs night ambient lighting.
             Color amb = RenderSettings.ambientLight;
-            float lum = Mathf.Clamp(0.30f + (amb.r + amb.g + amb.b) * 0.22f, 0.26f, 0.54f);
-            return new Color(lum * 0.96f, lum * 0.99f, lum * 1.03f, alpha);
+            float ambAvg = (amb.r + amb.g + amb.b) * 0.333f;
+            if (usesTintColor)
+            {
+                // Particles/Alpha Blended multiplies RGB & Alpha by 2x -> 0.46..0.54 renders as crisp bright natural white vapor.
+                float lum = Mathf.Clamp(0.42f + ambAvg * 0.24f, 0.36f, 0.56f);
+                return new Color(lum * 0.97f, lum * 0.99f, lum * 1.03f, Mathf.Clamp(alpha, 0.04f, 0.52f));
+            }
+            else
+            {
+                // Standard 1x alpha shader fallback (_Color) -> keep bright white and scale alpha up accordingly.
+                float lum = Mathf.Clamp(0.76f + ambAvg * 0.30f, 0.68f, 0.98f);
+                return new Color(lum * 0.97f, lum * 0.99f, lum * 1.02f, Mathf.Clamp(alpha * 1.85f, 0.08f, 0.92f));
+            }
         }
 
         private void SpawnVapeBillboard(
@@ -388,7 +535,7 @@ namespace SummerSync.Unity.Weapons
             float life,
             float fadeIn,
             float curlAmp,
-            Color color,
+            float rawAlpha,
             Texture2D tex)
         {
             while (puffs.Count >= MaxPuffs)
@@ -398,11 +545,7 @@ namespace SummerSync.Unity.Weapons
                 puffs.RemoveAt(0);
             }
 
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "SSVapeSmoke";
-            Collider c = go.GetComponent<Collider>();
-            if (c != null) UnityEngine.Object.Destroy(c);
-
+            var go = new GameObject("SSVapeSmoke");
             go.transform.position = pos;
             go.transform.localScale = new Vector3(startScale, startScale, 1f);
             Camera cam = Camera.main;
@@ -412,20 +555,22 @@ namespace SummerSync.Unity.Weapons
                 go.transform.rotation = cam.transform.rotation * Quaternion.Euler(0f, 0f, roll);
             }
 
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = particleQuadMesh;
+
             var mat = new Material(alphaParticleShader);
             mat.mainTexture = tex;
-            string prop = mat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
+            bool usesTint = mat.HasProperty("_TintColor");
+            string prop = usesTint ? "_TintColor" : "_Color";
+            Color color = SampleAmbientVaporColor(rawAlpha, usesTint);
             Color initColor = color;
-            initColor.a = 0f;
+            initColor.a = color.a * 0.25f;
             mat.SetColor(prop, initColor);
 
-            Renderer r = go.GetComponent<Renderer>();
-            if (r != null)
-            {
-                r.sharedMaterial = mat;
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                r.receiveShadows = false;
-            }
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
 
             float angle = UnityEngine.Random.Range(0f, 6.283185f);
             puffs.Add(new BillboardPuff
@@ -436,7 +581,7 @@ namespace SummerSync.Unity.Weapons
                 Velocity = vel,
                 CurlAxis = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)),
                 CurlAmp = curlAmp,
-                CurlFreq = UnityEngine.Random.Range(1.05f, 1.95f),
+                CurlFreq = UnityEngine.Random.Range(0.95f, 1.85f),
                 CurlPhase = UnityEngine.Random.Range(0f, 6.283185f),
                 Gravity = gravity,
                 Drag = drag,
@@ -446,9 +591,360 @@ namespace SummerSync.Unity.Weapons
                 StartScale = startScale,
                 EndScale = endScale,
                 Roll = roll,
-                RollSpeed = UnityEngine.Random.Range(-24f, 24f),
+                RollSpeed = UnityEngine.Random.Range(-22f, 22f),
                 ColorProp = prop,
             });
+        }
+
+        /// <summary>Roaring pressurized flamethrower fire stream (hot yellow core + orange flames + smoke + embers).</summary>
+        public void SpawnFlameJet(Vector3 nozzlePos, Vector3 forward, Vector3 right, Vector3 up)
+        {
+            EnsureAssets();
+            // Hot bright yellow-white inner flame tongue
+            Vector3 spread = right * UnityEngine.Random.Range(-0.08f, 0.08f) + up * UnityEngine.Random.Range(-0.06f, 0.08f);
+            Vector3 dir1 = (forward + spread).normalized;
+            SpawnBillboard(
+                nozzlePos + forward * 0.12f,
+                dir1 * UnityEngine.Random.Range(11.5f, 15.0f) + Vector3.up * 0.6f,
+                -2.6f,
+                2.5f,
+                0.16f,
+                1.05f,
+                UnityEngine.Random.Range(0.32f, 0.46f),
+                new Color(1.0f, 0.82f, 0.28f, 0.92f),
+                true,
+                softCloudTex);
+
+            // Outer turbulent orange-crimson flame billow
+            Vector3 spread2 = right * UnityEngine.Random.Range(-0.16f, 0.16f) + up * UnityEngine.Random.Range(-0.12f, 0.16f);
+            Vector3 dir2 = (forward + spread2).normalized;
+            SpawnBillboard(
+                nozzlePos + forward * 0.24f,
+                dir2 * UnityEngine.Random.Range(9.0f, 13.0f) + Vector3.up * 0.9f,
+                -3.2f,
+                2.2f,
+                0.22f,
+                1.48f,
+                UnityEngine.Random.Range(0.42f, 0.64f),
+                new Color(1.0f, UnityEngine.Random.Range(0.28f, 0.48f), 0.04f, 0.86f),
+                true,
+                softCloudTex);
+
+            // Trailing soot smoke + flying glowing embers
+            if (UnityEngine.Random.value < 0.48f)
+            {
+                SpawnBillboard(
+                    nozzlePos + forward * 0.45f,
+                    dir2 * UnityEngine.Random.Range(5.5f, 8.5f) + Vector3.up * 1.4f,
+                    -0.45f,
+                    1.8f,
+                    0.28f,
+                    1.65f,
+                    UnityEngine.Random.Range(0.95f, 1.55f),
+                    new Color(0.14f, 0.13f, 0.12f, 0.42f),
+                    false,
+                    softCloudTex);
+            }
+            if (UnityEngine.Random.value < 0.35f)
+            {
+                SpawnBillboard(
+                    nozzlePos + forward * 0.20f,
+                    dir2 * UnityEngine.Random.Range(12.0f, 16.5f) + UnityEngine.Random.insideUnitSphere * 1.4f,
+                    2.5f,
+                    1.6f,
+                    0.075f,
+                    0.015f,
+                    UnityEngine.Random.Range(0.28f, 0.55f),
+                    new Color(1.0f, 0.78f, 0.24f, 0.96f),
+                    true,
+                    sparkTex);
+            }
+        }
+
+        /// <summary>Ignites cars, houses, walls, trees, props, ground, and NPCs with persistent spreading world fires!</summary>
+        public void IgniteSurface(RaycastHit hit, Vector3 flameDir, Transform localPlayer, bool dealsDamage)
+        {
+            EnsureAssets();
+            Collider col = hit.collider;
+            if (col == null) return;
+            Transform t = col.transform;
+            if (localPlayer != null && t.IsChildOf(localPlayer)) return;
+
+            // Leave a realistic dark scorch mark on solid surfaces (not characters)
+            RoamingNpcHitbox roamer = col.GetComponent<RoamingNpcHitbox>() ?? col.GetComponentInParent<RoamingNpcHitbox>();
+            bool isNativeNpc = roamer == null && IsNativeNpc(t);
+            if (roamer == null && !isNativeNpc)
+            {
+                SpawnBurnMark(hit.point, hit.normal, t, UnityEngine.Random.Range(0.55f, 1.15f));
+            }
+
+            // 1. Roaming MSC NPC -> catch on fire!
+            if (roamer != null)
+            {
+                if (dealsDamage) roamer.TakeBullet(hit.point, flameDir, 10f, 6f);
+                AttachWorldFire(roamer.transform, Vector3.up * 0.75f, hit.point, 0.42f, 10.5f, dealsDamage, false, false, false, null, roamer, null);
+                return;
+            }
+
+            // 2. Native MSC NPC -> catch on fire!
+            if (isNativeNpc)
+            {
+                Transform npcRoot = FindNativeNpcRoot(t);
+                if (dealsDamage) DamageNativeNpc(t, hit.point, flameDir, 10f, 6f);
+                AttachWorldFire(npcRoot, Vector3.up * 0.75f, hit.point, 0.42f, 10.5f, dealsDamage, false, false, false, null, null, npcRoot);
+                return;
+            }
+
+            // 3. Vehicles -> engulf car in roaring flames & thick smoke!
+            Drivetrain dt = col.GetComponentInParent<Drivetrain>();
+            CarDynamics cd = dt == null ? col.GetComponentInParent<CarDynamics>() : null;
+            Transform carRoot = dt != null ? dt.transform : (cd != null ? cd.transform : null);
+            if (carRoot != null)
+            {
+                Vector3 localOff = carRoot.InverseTransformPoint(hit.point + hit.normal * 0.12f);
+                AttachWorldFire(carRoot, localOff, hit.point, 0.65f, 24f, dealsDamage, false, true, false, col, null, null);
+                return;
+            }
+
+            // 4. Ground / grass / road -> burning napalm ground patch!
+            if (IsGroundOrRoad(t, hit.normal))
+            {
+                AttachWorldFire(null, Vector3.zero, hit.point + Vector3.up * 0.05f, 0.55f, UnityEngine.Random.Range(11f, 16f), dealsDamage, true, false, false, null, null, null);
+                return;
+            }
+
+            // 5. House walls, roofs, trees, furniture, items, props!
+            bool protectedObj = IsProtectedSystemObject(t) || t.name.StartsWith("SS", StringComparison.Ordinal) || t.name.IndexOf("dildo", StringComparison.OrdinalIgnoreCase) >= 0;
+            Vector3 anchorLocal = t.InverseTransformPoint(hit.point + hit.normal * 0.08f);
+            AttachWorldFire(t, anchorLocal, hit.point, 0.48f, UnityEngine.Random.Range(14f, 22f), dealsDamage, false, false, !protectedObj, col, null, null);
+        }
+
+        private void AttachWorldFire(
+            Transform anchor,
+            Vector3 localOffset,
+            Vector3 worldPos,
+            float radius,
+            float duration,
+            bool dealsDamage,
+            bool isGround,
+            bool isCar,
+            bool isDestructible,
+            Collider targetCol,
+            RoamingNpcHitbox roamer,
+            Transform nativeNpc)
+        {
+            // Avoid stacking multiple fires right on top of the exact same spot; refresh remaining burn time instead!
+            float mergeDistSq = isCar ? 0.85f : 0.72f;
+            for (int i = 0; i < fires.Count; i++)
+            {
+                FireEmitter existing = fires[i];
+                bool sameNpc = (roamer != null && existing.Roamer == roamer) || (nativeNpc != null && existing.NativeNpc == nativeNpc);
+                if (sameNpc || (existing.WorldPos - worldPos).sqrMagnitude < mergeDistSq)
+                {
+                    existing.Remaining = Mathf.Max(existing.Remaining, duration);
+                    return;
+                }
+            }
+
+            while (fires.Count >= MaxWorldFires)
+            {
+                if (fires[0].LightObj != null) UnityEngine.Object.Destroy(fires[0].LightObj);
+                fires.RemoveAt(0);
+            }
+
+            // Attach flickering orange point light on the first 10 simultaneous fires so burning houses/cars glow dramatically!
+            GameObject lightObj = null;
+            Light light = null;
+            int activeLights = 0;
+            for (int i = 0; i < fires.Count; i++)
+            {
+                if (fires[i].LightObj != null) activeLights++;
+            }
+            if (activeLights < 10)
+            {
+                lightObj = new GameObject("SSFireLight");
+                lightObj.transform.position = worldPos + Vector3.up * 0.45f;
+                light = lightObj.AddComponent<Light>();
+                light.type = LightType.Point;
+                light.color = new Color(1.0f, 0.46f, 0.10f);
+                light.intensity = isCar ? 3.5f : 2.2f;
+                light.range = isCar ? 11f : 7.5f;
+            }
+
+            fires.Add(new FireEmitter
+            {
+                Anchor = anchor,
+                LocalOffset = localOffset,
+                WorldPos = worldPos,
+                Radius = radius,
+                Remaining = duration,
+                BurnElapsed = 0f,
+                NextPuff = 0f,
+                NextDamage = 0.35f,
+                NextSpread = UnityEngine.Random.Range(2.0f, 3.5f),
+                DealsDamage = dealsDamage,
+                IsGround = isGround,
+                IsCar = isCar,
+                IsDestructible = isDestructible,
+                DestroyedByFire = false,
+                TargetCollider = targetCol,
+                Roamer = roamer,
+                NativeNpc = nativeNpc,
+                LightObj = lightObj,
+                Light = light,
+            });
+        }
+
+        private void BurnDownDestructiblePiece(Collider col, Vector3 firePos)
+        {
+            if (col == null) return;
+            GameObject target = ResolveDestructiblePiece(col);
+            if (target == null) return;
+            if (IsGroundOrRoad(target.transform, Vector3.up) || IsProtectedSystemObject(target.transform)) return;
+            if (IsNativeNpc(target.transform) || target.GetComponentInParent<RoamingNpcHitbox>() != null) return;
+
+            Renderer rend = target.GetComponent<Renderer>();
+            if (rend is SkinnedMeshRenderer) return;
+
+            Bounds b = rend != null ? rend.bounds : col.bounds;
+            if (b.size.magnitude >= 24f) return;
+
+            if (rend != null && rend.enabled) rend.enabled = false;
+            Collider[] pieceCols = target.GetComponents<Collider>();
+            for (int c = 0; c < pieceCols.Length; c++)
+            {
+                if (pieceCols[c] != null && pieceCols[c].enabled)
+                {
+                    pieceCols[c].enabled = false;
+                    disabledTargets.Add(new DisabledTarget { Renderer = c == 0 ? rend : null, Collider = pieceCols[c] });
+                }
+            }
+            if (pieceCols.Length == 0 && rend != null)
+            {
+                disabledTargets.Add(new DisabledTarget { Renderer = rend, Collider = null });
+            }
+
+            SpawnDebrisBurst(b.center, firePos - Vector3.up * 0.5f, 4, Mathf.Clamp(b.size.magnitude * 0.08f, 0.14f, 0.34f), craterPitMat ?? dirtMat);
+        }
+
+        private void TrySpreadFireFrom(FireEmitter source, Vector3 pos)
+        {
+            Collider[] nearby = Physics.OverlapSphere(pos, 2.3f);
+            for (int i = 0; i < nearby.Length; i++)
+            {
+                Collider c = nearby[i];
+                if (c == null || c.isTrigger || c == source.TargetCollider) continue;
+                Transform t = c.transform;
+                if (IsProtectedSystemObject(t) || IsGroundOrRoad(t, Vector3.up)) continue;
+                if (t.name.StartsWith("SS", StringComparison.Ordinal)) continue;
+
+                Vector3 pt = c.bounds.center;
+                if ((pt - pos).sqrMagnitude < 0.65f) continue;
+
+                RoamingNpcHitbox r = c.GetComponent<RoamingNpcHitbox>() ?? c.GetComponentInParent<RoamingNpcHitbox>();
+                if (r != null)
+                {
+                    AttachWorldFire(r.transform, Vector3.up * 0.75f, pt, 0.42f, 9f, true, false, false, false, null, r, null);
+                    return;
+                }
+
+                if (UnityEngine.Random.value < 0.38f)
+                {
+                    Drivetrain dt = c.GetComponentInParent<Drivetrain>();
+                    Transform carRoot = dt != null ? dt.transform : null;
+                    if (carRoot != null)
+                    {
+                        AttachWorldFire(carRoot, carRoot.InverseTransformPoint(pt), pt, 0.62f, 18f, true, false, true, false, c, null, null);
+                    }
+                    else
+                    {
+                        AttachWorldFire(t, Vector3.zero, pt, 0.46f, 12f, true, false, false, true, c, null, null);
+                    }
+                    return;
+                }
+            }
+        }
+
+        /// <summary>Crimson plasma impact VFX + scorch + full damage for the GTA 5 Widowmaker laser minigun.</summary>
+        public void HandleLaserImpact(RaycastHit hit, Vector3 shotDir, float damage, float impulse, bool applyDamage)
+        {
+            EnsureAssets();
+            Collider col = hit.collider;
+            if (col == null) return;
+
+            // Bright crimson-white plasma flash + sparks + rising heat wisp!
+            SpawnBillboard(hit.point + hit.normal * 0.05f, Vector3.zero, 0f, 5f, 0.16f, 0.44f, 0.14f, new Color(1.0f, 0.22f, 0.14f, 0.96f), true, sparkTex);
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 sv = (hit.normal + UnityEngine.Random.insideUnitSphere * 0.9f).normalized * UnityEngine.Random.Range(3.5f, 8.5f);
+                SpawnBillboard(hit.point + hit.normal * 0.03f, sv, 7.5f, 2.0f, 0.075f, 0.015f, UnityEngine.Random.Range(0.14f, 0.28f), new Color(1.0f, 0.32f, 0.18f, 0.96f), true, sparkTex);
+            }
+            SpawnBillboard(hit.point + hit.normal * 0.05f, hit.normal * 0.6f + Vector3.up * 0.5f, -0.2f, 2.6f, 0.10f, 0.42f, 0.45f, new Color(0.28f, 0.26f, 0.26f, 0.36f), false, softCloudTex);
+
+            RoamingNpcHitbox roamer = col.GetComponent<RoamingNpcHitbox>() ?? col.GetComponentInParent<RoamingNpcHitbox>();
+            if (roamer != null)
+            {
+                SpawnBloodBurst(hit.point, hit.normal);
+                if (applyDamage) roamer.TakeBullet(hit.point, shotDir, damage, impulse);
+                return;
+            }
+
+            if (IsNativeNpc(col.transform))
+            {
+                SpawnBloodBurst(hit.point, hit.normal);
+                if (applyDamage) DamageNativeNpc(col.transform, hit.point, shotDir, damage, impulse);
+                return;
+            }
+
+            SpawnBurnMark(hit.point, hit.normal, col.transform, 0.18f);
+        }
+
+        /// <summary>Electric cyan plasma spark burst for the Garry's Mod Physics Gun grab/freeze.</summary>
+        public void SpawnPhysGunSparks(Vector3 pos, bool freezeBurst)
+        {
+            EnsureAssets();
+            int count = freezeBurst ? 10 : 3;
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 v = UnityEngine.Random.insideUnitSphere * (freezeBurst ? UnityEngine.Random.Range(2.2f, 5.5f) : UnityEngine.Random.Range(0.8f, 2.2f));
+                SpawnBillboard(
+                    pos + UnityEngine.Random.insideUnitSphere * 0.06f,
+                    v,
+                    1.5f,
+                    2.6f,
+                    freezeBurst ? 0.14f : 0.09f,
+                    0.02f,
+                    freezeBurst ? UnityEngine.Random.Range(0.22f, 0.42f) : 0.16f,
+                    new Color(0.18f, 0.86f, 1.0f, 0.96f),
+                    true,
+                    sparkTex);
+            }
+        }
+
+        private void SpawnBurnMark(Vector3 point, Vector3 normal, Transform parent, float size)
+        {
+            if (burnMarkMat == null) return;
+            var go = new GameObject("SSBurnMark");
+            go.transform.position = point + normal * 0.008f;
+            go.transform.rotation = Quaternion.LookRotation(-normal) * Quaternion.Euler(0f, 0f, UnityEngine.Random.Range(0f, 360f));
+            go.transform.localScale = new Vector3(size, size, 1f);
+            if (parent != null)
+            {
+                go.transform.SetParent(parent, true);
+            }
+
+            go.AddComponent<MeshFilter>().sharedMesh = particleQuadMesh;
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = burnMarkMat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = true;
+
+            burnMarks.Enqueue(go);
+            while (burnMarks.Count > MaxBurnMarks)
+            {
+                GameObject old = burnMarks.Dequeue();
+                if (old != null) UnityEngine.Object.Destroy(old);
+            }
         }
 
         public void HandleBulletImpact(RaycastHit hit, Vector3 shotDir, float damage, float impulse, float holeSize, bool applyDamage)
@@ -593,7 +1089,7 @@ namespace SummerSync.Unity.Weapons
             if (col == null) return;
             Transform t = col.transform;
             if (localPlayer != null && t.IsChildOf(localPlayer)) return;
-            if (t.name.StartsWith("SS", StringComparison.Ordinal)) return;
+            if (t.name.StartsWith("SS", StringComparison.Ordinal) || t.name.IndexOf("dildo", StringComparison.OrdinalIgnoreCase) >= 0) return;
 
             // A. Roaming MSC NPCs (never shatter bodymesh into debris cubes!)
             RoamingNpcHitbox roamer = col.GetComponent<RoamingNpcHitbox>() ?? col.GetComponentInParent<RoamingNpcHitbox>();
@@ -736,7 +1232,17 @@ namespace SummerSync.Unity.Weapons
                 carRb.AddTorque(UnityEngine.Random.insideUnitSphere * 350f, ForceMode.Impulse);
             }
 
-            fires.Add(new FireEmitter { Anchor = carRoot, Remaining = 22f, NextPuff = 0f });
+            fires.Add(new FireEmitter
+            {
+                Anchor = carRoot,
+                LocalOffset = Vector3.up * 0.45f,
+                WorldPos = carRoot.position + Vector3.up * 0.45f,
+                Radius = 0.65f,
+                Remaining = 22f,
+                NextPuff = 0f,
+                IsCar = true,
+                DealsDamage = false,
+            });
         }
 
         private void DamageNativeNpc(Transform hitTransform, Vector3 hitPoint, Vector3 shotDir, float damage, float impulse)
@@ -1046,11 +1552,7 @@ namespace SummerSync.Unity.Weapons
                 puffs.RemoveAt(0);
             }
 
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "SSParticle";
-            Collider c = go.GetComponent<Collider>();
-            if (c != null) UnityEngine.Object.Destroy(c);
-
+            var go = new GameObject("SSParticle");
             go.transform.position = pos;
             go.transform.localScale = new Vector3(startScale, startScale, 1f);
             Camera cam = Camera.main;
@@ -1060,19 +1562,19 @@ namespace SummerSync.Unity.Weapons
                 go.transform.rotation = cam.transform.rotation * Quaternion.Euler(0f, 0f, roll);
             }
 
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = particleQuadMesh;
+
             Shader sh = additive ? additiveParticleShader : alphaParticleShader;
             var mat = new Material(sh);
             mat.mainTexture = tex ?? softCloudTex;
             string prop = mat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
             mat.SetColor(prop, color);
 
-            Renderer r = go.GetComponent<Renderer>();
-            if (r != null)
-            {
-                r.sharedMaterial = mat;
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                r.receiveShadows = false;
-            }
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
 
             puffs.Add(new BillboardPuff
             {
@@ -1113,11 +1615,21 @@ namespace SummerSync.Unity.Weapons
                 if (h != null) UnityEngine.Object.Destroy(h);
             }
 
+            while (burnMarks.Count > 0)
+            {
+                GameObject bm = burnMarks.Dequeue();
+                if (bm != null) UnityEngine.Object.Destroy(bm);
+            }
+
             for (int i = 0; i < debris.Count; i++)
             {
                 if (debris[i].Go != null) UnityEngine.Object.Destroy(debris[i].Go);
             }
             debris.Clear();
+            for (int i = 0; i < fires.Count; i++)
+            {
+                if (fires[i].LightObj != null) UnityEngine.Object.Destroy(fires[i].LightObj);
+            }
             fires.Clear();
         }
 
@@ -1232,9 +1744,24 @@ namespace SummerSync.Unity.Weapons
         {
             if (bulletHoleMat != null) return;
 
-            alphaParticleShader = Shader.Find("Particles/Alpha Blended")
+            particleQuadMesh = BuildParticleQuadMesh();
+
+            // Prefer MSC's own verified BreathSmoke particle shader so smoke renders identically on Windows & Proton/DXVK.
+            Shader nativeSmokeShader = null;
+            PlayerActions actions = PlayerActions.Current;
+            if (actions != null && actions.Breath != null)
+            {
+                Renderer br = actions.Breath.GetComponent<Renderer>();
+                if (br != null && br.sharedMaterial != null)
+                {
+                    nativeSmokeShader = br.sharedMaterial.shader;
+                }
+            }
+
+            alphaParticleShader = nativeSmokeShader
+                ?? Shader.Find("Particles/Alpha Blended")
                 ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
-                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Transparent/Diffuse")
                 ?? Shader.Find("Legacy Shaders/Transparent/Diffuse")
                 ?? MeshBundle.DiffuseShader;
 
@@ -1250,6 +1777,10 @@ namespace SummerSync.Unity.Weapons
             bulletHoleMat = new Material(transparent);
             bulletHoleMat.mainTexture = bulletHoleTex;
             bulletHoleMat.color = Color.white;
+
+            burnMarkMat = new Material(transparent);
+            burnMarkMat.mainTexture = MakeSoftCloudTexture();
+            burnMarkMat.color = new Color(0.05f, 0.04f, 0.04f, 0.78f);
 
             softCloudTex = MakeSoftCloudTexture();
             sparkTex = MakeSparkStarTexture();
@@ -1354,10 +1885,52 @@ namespace SummerSync.Unity.Weapons
             return null;
         }
 
+        /// <summary>
+        /// Builds a unit billboard quad with EXPLICIT opaque white vertex colors on all 4 vertices.
+        /// Unity 5's Particles/Alpha Blended shader multiplies by vertex COLOR; CreatePrimitive(Quad)
+        /// omits the vertex color stream, which can sample as (0,0,0,0) under Proton/DXVK and hide particles!
+        /// </summary>
+        public static Mesh BuildParticleQuadMesh()
+        {
+            var mesh = new Mesh();
+            mesh.name = "SSParticleQuad";
+            mesh.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(0.5f, -0.5f, 0f),
+                new Vector3(-0.5f, 0.5f, 0f),
+                new Vector3(0.5f, 0.5f, 0f),
+            };
+            mesh.normals = new[]
+            {
+                Vector3.back,
+                Vector3.back,
+                Vector3.back,
+                Vector3.back,
+            };
+            mesh.uv = new[]
+            {
+                new Vector2(0f, 0f),
+                new Vector2(1f, 0f),
+                new Vector2(0f, 1f),
+                new Vector2(1f, 1f),
+            };
+            mesh.colors32 = new[]
+            {
+                new Color32(255, 255, 255, 255),
+                new Color32(255, 255, 255, 255),
+                new Color32(255, 255, 255, 255),
+                new Color32(255, 255, 255, 255),
+            };
+            mesh.triangles = new[] { 0, 2, 1, 2, 3, 1 };
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         private static Texture2D MakeVapeCloudTexture(int seed)
         {
-            // 128x128 4-octave fractal Brownian motion (fBM) wispy cloud puff with smooth zero-edge envelope
-            // so vape clouds look genuinely organic and volumetric with ZERO blocky quad borders.
+            // 128x128 4-octave domain-warped fBM volumetric cloud puff with rich creamy core and smooth
+            // zero-alpha edge falloff well inside the quad border (ZERO blocky edges!).
             const int size = 128;
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
             tex.wrapMode = TextureWrapMode.Clamp;
@@ -1378,21 +1951,21 @@ namespace SummerSync.Unity.Weapons
                     }
 
                     // Smooth radial falloff reaching exact 0 well inside the quad edge.
-                    float edge = Mathf.Clamp01(1f - (r / 0.92f));
+                    float edge = Mathf.Clamp01(1f - (r / 0.93f));
                     float radial = edge * edge * (3f - 2f * edge);
-                    radial = Mathf.Pow(radial, 1.45f);
+                    radial = Mathf.Pow(radial, 1.12f);
 
                     // Domain-warped 4-octave smooth fBM noise for realistic curling vapor tendrils.
-                    float u = (x / (float)size) * 3.6f;
-                    float v = (y / (float)size) * 3.6f;
+                    float u = (x / (float)size) * 3.5f;
+                    float v = (y / (float)size) * 3.5f;
                     float wx = ValueFbm(u + 1.7f, v + 9.2f, seed + 17) - 0.5f;
                     float wy = ValueFbm(u + 8.3f, v + 2.8f, seed + 53) - 0.5f;
-                    float n = ValueFbm(u + wx * 0.85f, v + wy * 0.85f, seed);
+                    float n = ValueFbm(u + wx * 0.90f, v + wy * 0.90f, seed);
 
-                    // Soft misty density with wispy variation near the rim and creamy core inside.
-                    float density = radial * Mathf.Lerp(0.35f, 1.0f, Mathf.SmoothStep(0.18f, 0.86f, n));
-                    // Subtle warm-to-cool internal shading across the cloud body for depth.
-                    byte shade = (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(218f, 255f, n * 0.65f + radial * 0.35f)), 200, 255);
+                    // Creamy inner body + organically curling wispy edges.
+                    float innerCore = Mathf.SmoothStep(0.55f, 0.0f, r) * 0.42f;
+                    float density = Mathf.Clamp01(radial * (Mathf.Lerp(0.45f, 1.0f, Mathf.SmoothStep(0.15f, 0.80f, n)) + innerCore));
+                    byte shade = (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(226f, 255f, n * 0.60f + radial * 0.40f)), 210, 255);
                     byte a = (byte)Mathf.Clamp(Mathf.RoundToInt(density * 255f), 0, 255);
                     px[y * size + x] = new Color32(shade, shade, 255, a);
                 }
@@ -1587,6 +2160,7 @@ namespace SummerSync.Unity.Weapons
                 if (puffs[i].Mat != null) UnityEngine.Object.Destroy(puffs[i].Mat);
             }
             puffs.Clear();
+            if (particleQuadMesh != null) { UnityEngine.Object.Destroy(particleQuadMesh); particleQuadMesh = null; }
         }
     }
 }

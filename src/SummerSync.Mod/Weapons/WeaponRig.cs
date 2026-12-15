@@ -36,6 +36,12 @@ namespace SummerSync.Unity.Weapons
         private float pendingEjectTimer = -1f;
         private WeaponSpec pendingEjectSpec;
         private bool reloadAudioPlayed;
+        private float drumAngle;
+        private float targetDrumAngle;
+        private float rotorAngle;
+        private float rotorSpinSpeed;
+        private float boltCycleTimer;
+        private bool meshHiddenForScope;
 
         private sealed class WeaponVisual
         {
@@ -44,6 +50,8 @@ namespace SummerSync.Unity.Weapons
             public Vector3 SlideRest;
             public Transform Magazine;
             public Vector3 MagRest;
+            public Transform Grenades;
+            public Vector3 GrenadesRest;
             public Transform Pump;
             public Vector3 PumpRest;
             public Transform Rocket;
@@ -122,6 +130,16 @@ namespace SummerSync.Unity.Weapons
             }
         }
 
+        public void SetMeshHiddenForScope(bool hidden)
+        {
+            if (meshHiddenForScope == hidden) return;
+            meshHiddenForScope = hidden;
+            if (active != null && active.Root != null)
+            {
+                active.Root.SetActive(!hidden);
+            }
+        }
+
         public void SetWeapon(WeaponId id)
         {
             if (shownWeapon == id)
@@ -145,6 +163,11 @@ namespace SummerSync.Unity.Weapons
             flashTimer = 0f;
             pendingEjectTimer = -1f;
             reloadAudioPlayed = false;
+            drumAngle = 0f;
+            targetDrumAngle = 0f;
+            rotorSpinSpeed = 0f;
+            boltCycleTimer = 0f;
+            meshHiddenForScope = false;
 
             if (id == WeaponId.None)
             {
@@ -186,8 +209,20 @@ namespace SummerSync.Unity.Weapons
             {
                 pumpTimer = 0.56f;
             }
+            else if (spec.IsSniper)
+            {
+                boltCycleTimer = 0.72f;
+            }
+            else if (spec.IsGrenadeLauncher)
+            {
+                targetDrumAngle += 60f;
+            }
+            else if (spec.IsWidowmaker)
+            {
+                rotorSpinSpeed = 980f;
+            }
 
-            if (!spec.IsExplosive)
+            if (!spec.IsExplosive && !spec.IsWidowmaker && !spec.IsFlamethrower && !spec.IsPhysicsGun && !spec.IsVape)
             {
                 if (spec.EjectDelay <= 0.025f)
                 {
@@ -268,7 +303,7 @@ namespace SummerSync.Unity.Weapons
             Vector3 animEuler = Vector3.zero;
             if (spec.IsVape && firstPerson)
             {
-                animEuler = Vector3.Lerp(new Vector3(10f, -18f, 8f), new Vector3(-16f, 10f, -12f), adsBlend);
+                animEuler = Vector3.Lerp(new Vector3(8f, -20f, 8f), new Vector3(-46f, -6f, 10f), adsBlend);
             }
 
             // Equip raise from lower-right.
@@ -301,20 +336,65 @@ namespace SummerSync.Unity.Weapons
             pivot.localPosition = animPos;
             pivot.localRotation = Quaternion.Euler(animEuler);
 
-            // Animated slide/bolt blowback (locks back on empty pistol).
+            // Animated slide/bolt blowback (locks back on empty pistol; bolt lift/pull on Sniper;
+            // spinning 6-barrel cluster on Widowmaker; pulsing emitter claws on Physics Gun!).
             if (active.SlideOrBolt != null)
             {
-                float lockEmpty = (spec.Id == WeaponId.Pistol && loadedAmmo <= 0 && !reloading) ? 0.85f : 0f;
-                float reloadRack = 0f;
-                if (reloading && spec.ReloadStyle == WeaponReloadStyle.Magazine && reloadProgress > 0.76f)
+                if (spec.IsWidowmaker)
                 {
-                    float u = (reloadProgress - 0.76f) / 0.24f;
-                    reloadRack = Mathf.Sin(u * Mathf.PI);
+                    if (aiming && !reloading)
+                    {
+                        rotorSpinSpeed = Mathf.MoveTowards(rotorSpinSpeed, 980f, dt * 2400f);
+                    }
+                    else
+                    {
+                        rotorSpinSpeed = Mathf.MoveTowards(rotorSpinSpeed, 0f, dt * 620f);
+                    }
+                    rotorAngle = (rotorAngle + rotorSpinSpeed * dt) % 360f;
+                    active.SlideOrBolt.localPosition = active.SlideRest;
+                    active.SlideOrBolt.localRotation = Quaternion.Euler(0f, 0f, rotorAngle);
                 }
+                else if (spec.IsPhysicsGun)
+                {
+                    float activePulse = aiming ? (1.06f + 0.05f * Mathf.Sin(Time.time * 22f)) : 1.0f;
+                    float clawRoll = aiming ? (Mathf.Sin(Time.time * 12f) * 4.5f) : 0f;
+                    active.SlideOrBolt.localPosition = active.SlideRest + new Vector3(0f, 0f, aiming ? 0.012f : 0f);
+                    active.SlideOrBolt.localScale = new Vector3(activePulse, activePulse, 1f);
+                    active.SlideOrBolt.localRotation = Quaternion.Euler(0f, 0f, clawRoll);
+                }
+                else if (spec.IsSniper)
+                {
+                    float boltBack = 0f;
+                    float boltLift = 0f;
+                    if (boltCycleTimer > 0f)
+                    {
+                        boltCycleTimer -= dt;
+                        if (boltCycleTimer < 0f) boltCycleTimer = 0f;
+                        float u = 1f - (boltCycleTimer / 0.72f);
+                        if (u > 0.16f && u < 0.88f)
+                        {
+                            float p = (u - 0.16f) / 0.72f;
+                            boltBack = Mathf.Sin(p * Mathf.PI);
+                            boltLift = Mathf.Sin(Mathf.Clamp01(p * 1.4f) * Mathf.PI) * 52f;
+                        }
+                    }
+                    active.SlideOrBolt.localPosition = active.SlideRest + new Vector3(0f, 0f, -0.082f * boltBack);
+                    active.SlideOrBolt.localRotation = Quaternion.Euler(0f, 0f, boltLift);
+                }
+                else
+                {
+                    float lockEmpty = (spec.Id == WeaponId.Pistol && loadedAmmo <= 0 && !reloading) ? 0.85f : 0f;
+                    float reloadRack = 0f;
+                    if (reloading && spec.ReloadStyle == WeaponReloadStyle.Magazine && reloadProgress > 0.76f)
+                    {
+                        float u = (reloadProgress - 0.76f) / 0.24f;
+                        reloadRack = Mathf.Sin(u * Mathf.PI);
+                    }
 
-                float travel = spec.Id == WeaponId.Pistol ? 0.042f : 0.068f;
-                float amount = Mathf.Max(Mathf.Max(slideBack, lockEmpty), reloadRack);
-                active.SlideOrBolt.localPosition = active.SlideRest + new Vector3(0f, 0f, -travel * amount);
+                    float travel = spec.Id == WeaponId.Pistol ? 0.042f : 0.068f;
+                    float amount = Mathf.Max(Mathf.Max(slideBack, lockEmpty), reloadRack);
+                    active.SlideOrBolt.localPosition = active.SlideRest + new Vector3(0f, 0f, -travel * amount);
+                }
             }
 
             // Animated pump-action forend (after every shotgun blast + end of reload).
@@ -341,10 +421,26 @@ namespace SummerSync.Unity.Weapons
                 active.Pump.localPosition = active.PumpRest + new Vector3(0f, 0f, -0.095f * pumpAmount);
             }
 
-            // Detachable magazine animation during reload.
+            // Detachable magazine / revolving drum / fuel tank / laser power cell animation.
             if (active.Magazine != null)
             {
-                if (reloading && spec.ReloadStyle == WeaponReloadStyle.Magazine)
+                if (spec.ReloadStyle == WeaponReloadStyle.DrumCylinder)
+                {
+                    drumAngle = Mathf.MoveTowards(drumAngle, targetDrumAngle, dt * 420f);
+                    float spin = reloading ? (reloadProgress * 360f) : drumAngle;
+                    float tiltOut = reloading ? (Mathf.Sin(reloadProgress * Mathf.PI) * 0.045f) : 0f;
+                    Quaternion drumRot = Quaternion.Euler(0f, 0f, spin);
+                    active.Magazine.localPosition = active.MagRest + new Vector3(tiltOut, 0f, 0f);
+                    active.Magazine.localRotation = drumRot;
+                    if (active.Grenades != null)
+                    {
+                        active.Grenades.localPosition = active.GrenadesRest + new Vector3(tiltOut, 0f, 0f);
+                        active.Grenades.localRotation = drumRot;
+                    }
+                }
+                else if (reloading && (spec.ReloadStyle == WeaponReloadStyle.Magazine
+                    || spec.ReloadStyle == WeaponReloadStyle.FuelTank
+                    || spec.ReloadStyle == WeaponReloadStyle.LaserCell))
                 {
                     float drop = 0f;
                     if (reloadProgress < 0.35f)
@@ -415,16 +511,45 @@ namespace SummerSync.Unity.Weapons
                 }
             }
 
-            // Vape glowing LED / coil light pulse while inhaling!
-            if (spec.IsVape && active.VapeGlowLight != null)
+            // Glowing dynamic lights on Vape, Widowmaker, Flamethrower pilot flame, and GMod Physics Gun!
+            if (active.VapeGlowLight != null)
             {
-                bool puffing = aiming && !reloading;
-                active.VapeGlowLight.enabled = true;
-                float pulse = puffing ? (1.15f + 0.35f * Mathf.Sin(Time.time * 16f)) : 0.25f;
-                active.VapeGlowLight.intensity = pulse;
-                active.VapeGlowLight.color = puffing
-                    ? new Color(0.20f, 0.88f, 1.0f)
-                    : new Color(0.15f, 0.65f, 0.90f);
+                if (spec.IsVape)
+                {
+                    bool puffing = aiming && !reloading;
+                    active.VapeGlowLight.enabled = true;
+                    float pulse = puffing ? (1.15f + 0.35f * Mathf.Sin(Time.time * 16f)) : 0.25f;
+                    active.VapeGlowLight.intensity = pulse;
+                    active.VapeGlowLight.color = puffing
+                        ? new Color(0.20f, 0.88f, 1.0f)
+                        : new Color(0.15f, 0.65f, 0.90f);
+                }
+                else if (spec.IsWidowmaker)
+                {
+                    bool firing = (aiming || rotorSpinSpeed > 80f) && !reloading;
+                    active.VapeGlowLight.enabled = true;
+                    active.VapeGlowLight.color = new Color(1.0f, 0.14f, 0.08f);
+                    active.VapeGlowLight.intensity = firing
+                        ? (2.6f + 0.85f * Mathf.Sin(Time.time * 42f))
+                        : (0.45f + 0.15f * Mathf.Sin(Time.time * 5f));
+                }
+                else if (spec.IsFlamethrower)
+                {
+                    bool burning = aiming && !reloading;
+                    active.VapeGlowLight.enabled = true;
+                    active.VapeGlowLight.color = new Color(1.0f, 0.45f, 0.08f);
+                    active.VapeGlowLight.intensity = burning
+                        ? (3.4f + 0.9f * Mathf.Sin(Time.time * 36f))
+                        : (0.65f + 0.22f * Mathf.Sin(Time.time * 18f));
+                }
+                else if (spec.IsPhysicsGun)
+                {
+                    active.VapeGlowLight.enabled = true;
+                    active.VapeGlowLight.color = new Color(0.10f, 0.82f, 1.0f);
+                    active.VapeGlowLight.intensity = aiming
+                        ? (2.8f + 0.65f * Mathf.Sin(Time.time * 28f))
+                        : (0.85f + 0.20f * Mathf.Sin(Time.time * 4f));
+                }
             }
 
             // Muzzle flash & dynamic point light.
@@ -471,12 +596,20 @@ namespace SummerSync.Unity.Weapons
                 foleySource.PlayOneShot(WeaponAudio.ReloadFor(spec.Id), 0.85f);
             }
 
-            if (spec.ReloadStyle == WeaponReloadStyle.Magazine)
+            if (spec.ReloadStyle == WeaponReloadStyle.Magazine
+                || spec.ReloadStyle == WeaponReloadStyle.FuelTank
+                || spec.ReloadStyle == WeaponReloadStyle.LaserCell)
             {
                 pos.y -= 0.055f * env;
                 pos.x -= 0.03f * env;
                 euler.x += 18f * env;
                 euler.z += 28f * env;
+            }
+            else if (spec.ReloadStyle == WeaponReloadStyle.DrumCylinder)
+            {
+                pos.y -= 0.045f * env;
+                euler.x += 14f * env;
+                euler.z -= 32f * env;
             }
             else if (spec.ReloadStyle == WeaponReloadStyle.PumpTube)
             {
@@ -530,6 +663,11 @@ namespace SummerSync.Unity.Weapons
                 vis.Magazine = t;
                 vis.MagRest = t.localPosition;
             }
+            if (parts.TryGetValue("grenades", out t))
+            {
+                vis.Grenades = t;
+                vis.GrenadesRest = t.localPosition;
+            }
             if (parts.TryGetValue("pump", out t))
             {
                 vis.Pump = t;
@@ -563,19 +701,24 @@ namespace SummerSync.Unity.Weapons
                 vis.VapeLed = t;
             }
 
-            if (spec.IsVape)
+            if (spec.IsVape || spec.IsWidowmaker || spec.IsFlamethrower || spec.IsPhysicsGun)
             {
-                var glowGo = new GameObject("VapeGlow");
-                glowGo.transform.parent = vis.VapeLed != null ? vis.VapeLed : holder.transform;
-                glowGo.transform.localPosition = new Vector3(0f, 0.02f, -0.04f);
+                var glowGo = new GameObject("EnergyGlow");
+                glowGo.transform.parent = vis.VapeLed != null ? vis.VapeLed : vis.Muzzle;
+                glowGo.transform.localPosition = spec.IsVape ? new Vector3(0f, 0.02f, -0.04f) : Vector3.zero;
                 Light glow = glowGo.AddComponent<Light>();
                 glow.type = LightType.Point;
-                glow.color = new Color(0.20f, 0.85f, 1.0f);
-                glow.intensity = 0.25f;
-                glow.range = 0.75f;
+                glow.color = spec.IsWidowmaker
+                    ? new Color(1.0f, 0.14f, 0.08f)
+                    : (spec.IsFlamethrower ? new Color(1.0f, 0.45f, 0.08f) : new Color(0.14f, 0.85f, 1.0f));
+                glow.intensity = 0.6f;
+                glow.range = spec.IsVape ? 0.75f : (spec.IsFlamethrower ? 5.5f : 3.2f);
                 glow.enabled = true;
                 vis.VapeGlowLight = glow;
-                return vis;
+                if (spec.IsVape || spec.IsFlamethrower || spec.IsPhysicsGun)
+                {
+                    return vis;
+                }
             }
 
             // Realistic soft additive starburst muzzle flash sprites (no opaque cubes/spheres!).
@@ -592,19 +735,18 @@ namespace SummerSync.Unity.Weapons
             string cprop = flashMat.HasProperty("_TintColor") ? "_TintColor" : "_Color";
             flashMat.SetColor(cprop, new Color(1.0f, 0.78f, 0.28f, 0.95f));
 
+            Mesh flashQuad = WeaponDestruction.BuildParticleQuadMesh();
             for (int f = 0; f < 3; f++)
             {
-                GameObject plane = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                plane.name = "FlashPlane" + f;
-                Collider col = plane.GetComponent<Collider>();
-                if (col != null) Object.Destroy(col);
+                var plane = new GameObject("FlashPlane" + f);
                 plane.transform.parent = flashRoot.transform;
                 plane.transform.localPosition = f == 0 ? Vector3.zero : new Vector3(0f, 0f, 0.05f);
                 plane.transform.localRotation = f == 0
                     ? Quaternion.identity
                     : Quaternion.Euler(f == 1 ? 0f : 90f, 90f, 0f);
                 plane.transform.localScale = f == 0 ? new Vector3(0.22f, 0.22f, 1f) : new Vector3(0.26f, 0.14f, 1f);
-                Renderer pr = plane.GetComponent<Renderer>();
+                plane.AddComponent<MeshFilter>().sharedMesh = flashQuad;
+                MeshRenderer pr = plane.AddComponent<MeshRenderer>();
                 pr.sharedMaterial = flashMat;
                 pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
@@ -707,6 +849,11 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Rifle: return new Vector3(0.20f, -0.17f, 0.48f);
                 case WeaponId.Rpg: return new Vector3(0.23f, -0.17f, 0.36f);
                 case WeaponId.Vape: return new Vector3(0.17f, -0.135f, 0.29f);
+                case WeaponId.Sniper: return new Vector3(0.20f, -0.17f, 0.52f);
+                case WeaponId.GrenadeLauncher: return new Vector3(0.21f, -0.17f, 0.45f);
+                case WeaponId.Widowmaker: return new Vector3(0.24f, -0.21f, 0.37f);
+                case WeaponId.Flamethrower: return new Vector3(0.22f, -0.17f, 0.48f);
+                case WeaponId.PhysicsGun: return new Vector3(0.22f, -0.18f, 0.39f);
                 default: return new Vector3(0.20f, -0.17f, 0.44f);
             }
         }
@@ -714,7 +861,7 @@ namespace SummerSync.Unity.Weapons
         private static Vector3 AdsOffset(WeaponId id)
         {
             // Calibrated to exact measured top-of-sights Y & stock minZ of each .ssmesh so the eye (0,0,0)
-            // looks cleanly right down the center of the iron sights (or centered PGO-7 RPG scope) with zero clipping.
+            // looks cleanly right down the center of the iron sights (or centered PGO-7 RPG / TRG-42 scope) with zero clipping.
             switch (id)
             {
                 case WeaponId.Pistol: return new Vector3(0.000f, -0.090f, 0.28f);
@@ -722,7 +869,12 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Shotgun: return new Vector3(0.000f, -0.105f, 0.56f);
                 case WeaponId.Rifle: return new Vector3(0.000f, -0.094f, 0.48f);
                 case WeaponId.Rpg: return new Vector3(0.044f, -0.108f, 0.26f);
-                case WeaponId.Vape: return new Vector3(0.025f, -0.068f, 0.175f);
+                case WeaponId.Vape: return new Vector3(0.014f, -0.132f, 0.210f);
+                case WeaponId.Sniper: return new Vector3(0.000f, -0.112f, 0.49f);
+                case WeaponId.GrenadeLauncher: return new Vector3(0.000f, -0.136f, 0.43f);
+                case WeaponId.Widowmaker: return new Vector3(0.14f, -0.17f, 0.35f);
+                case WeaponId.Flamethrower: return new Vector3(0.12f, -0.14f, 0.46f);
+                case WeaponId.PhysicsGun: return new Vector3(0.16f, -0.15f, 0.37f);
                 default: return new Vector3(0.000f, -0.100f, 0.42f);
             }
         }
@@ -734,6 +886,9 @@ namespace SummerSync.Unity.Weapons
                 case WeaponId.Pistol: return new Vector3(0.24f, -0.18f, 0.34f);
                 case WeaponId.Rpg: return new Vector3(0.28f, -0.05f, 0.18f);
                 case WeaponId.Vape: return new Vector3(0.19f, -0.16f, 0.25f);
+                case WeaponId.Widowmaker: return new Vector3(0.26f, -0.26f, 0.30f);
+                case WeaponId.Flamethrower: return new Vector3(0.24f, -0.22f, 0.32f);
+                case WeaponId.PhysicsGun: return new Vector3(0.24f, -0.20f, 0.30f);
                 default: return new Vector3(0.25f, -0.20f, 0.28f);
             }
         }

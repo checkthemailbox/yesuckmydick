@@ -9,6 +9,11 @@ namespace SummerSync.Core.Weapons
         Rifle = 4,
         Rpg = 5,
         Vape = 6,
+        Sniper = 7,
+        GrenadeLauncher = 8,
+        Widowmaker = 9,
+        Flamethrower = 10,
+        PhysicsGun = 11,
     }
 
     public enum WeaponReloadStyle
@@ -17,6 +22,9 @@ namespace SummerSync.Core.Weapons
         PumpTube = 1,
         RpgTube = 2,
         VapePod = 3,
+        DrumCylinder = 4,
+        FuelTank = 5,
+        LaserCell = 6,
     }
 
     public sealed class WeaponSpec
@@ -43,6 +51,11 @@ namespace SummerSync.Core.Weapons
         public float EjectDelay { get; private set; }
         public bool RedShell { get; private set; }
         public bool IsVape { get { return Id == WeaponId.Vape; } }
+        public bool IsSniper { get { return Id == WeaponId.Sniper; } }
+        public bool IsGrenadeLauncher { get { return Id == WeaponId.GrenadeLauncher; } }
+        public bool IsWidowmaker { get { return Id == WeaponId.Widowmaker; } }
+        public bool IsFlamethrower { get { return Id == WeaponId.Flamethrower; } }
+        public bool IsPhysicsGun { get { return Id == WeaponId.PhysicsGun; } }
 
         public WeaponSpec(
             WeaponId id,
@@ -93,7 +106,7 @@ namespace SummerSync.Core.Weapons
 
     public static class WeaponCatalog
     {
-        public const int WeaponCount = 6;
+        public const int WeaponCount = 11;
 
         public static readonly WeaponSpec[] All =
         {
@@ -229,6 +242,116 @@ namespace SummerSync.Core.Weapons
                 WeaponReloadStyle.VapePod,
                 0f,
                 false),
+            new WeaponSpec(
+                WeaponId.Sniper,
+                "Sako TRG-42 Sniper",
+                "SNIPER",
+                "SummerSync.models.gun_sniper.ssmesh",
+                5,
+                1.20f,
+                2.35f,
+                false,
+                1,
+                0.06f,
+                650f,
+                460f,
+                0.105f,
+                13.5f,
+                false,
+                0f,
+                0f,
+                0f,
+                WeaponReloadStyle.Magazine,
+                0.34f,
+                false),
+            new WeaponSpec(
+                WeaponId.GrenadeLauncher,
+                "MGL-6 40mm Launcher",
+                "GL-40",
+                "SummerSync.models.gun_grenade_launcher.ssmesh",
+                6,
+                0.56f,
+                2.45f,
+                false,
+                1,
+                0.85f,
+                240f,
+                340f,
+                0.085f,
+                11.5f,
+                true,
+                29f,
+                9.2f,
+                14000f,
+                WeaponReloadStyle.DrumCylinder,
+                0f,
+                false),
+            new WeaponSpec(
+                WeaponId.Widowmaker,
+                "Widowmaker Laser",
+                "WIDOW",
+                "SummerSync.models.gun_widowmaker.ssmesh",
+                120,
+                0.055f,
+                2.20f,
+                true,
+                1,
+                1.35f,
+                320f,
+                175f,
+                0.018f,
+                1.8f,
+                false,
+                0f,
+                0f,
+                0f,
+                WeaponReloadStyle.LaserCell,
+                0f,
+                false),
+            new WeaponSpec(
+                WeaponId.Flamethrower,
+                "M2A1 Flamethrower",
+                "FLAME",
+                "SummerSync.models.gun_flamethrower.ssmesh",
+                100,
+                0.055f,
+                2.30f,
+                true,
+                1,
+                3.2f,
+                13.5f,
+                18f,
+                0.012f,
+                0.9f,
+                false,
+                0f,
+                0f,
+                0f,
+                WeaponReloadStyle.FuelTank,
+                0f,
+                false),
+            new WeaponSpec(
+                WeaponId.PhysicsGun,
+                "GMod Physics Gun",
+                "PHYSGUN",
+                "SummerSync.models.gun_physgun.ssmesh",
+                100,
+                0.10f,
+                0.80f,
+                true,
+                0,
+                0f,
+                45f,
+                0f,
+                0f,
+                0f,
+                false,
+                0f,
+                0f,
+                0f,
+                WeaponReloadStyle.LaserCell,
+                0f,
+                false),
         };
 
         public static WeaponSpec Get(WeaponId id)
@@ -244,7 +367,7 @@ namespace SummerSync.Core.Weapons
 
         public static bool IsValid(WeaponId id)
         {
-            return id >= WeaponId.Pistol && id <= WeaponId.Vape;
+            return id >= WeaponId.Pistol && id <= WeaponId.PhysicsGun;
         }
     }
 }
