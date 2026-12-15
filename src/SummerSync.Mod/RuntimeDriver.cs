@@ -1096,7 +1096,7 @@ namespace SummerSync.Unity
             players = new PlayerPresenter(ModRuntime.Log, ModRuntime.Network.Manager, transform, vehicles);
             weapons = new WeaponSystem(ModRuntime.Log, ModRuntime.Network.Manager, players, vehicles);
             roamingNpcs = new RoamingNpcSync(ModRuntime.Log, ModRuntime.Network.Manager, transform);
-            houseToy = new HouseToySync(ModRuntime.Log, ModRuntime.Network.Manager);
+            houseToy = new HouseToySync(ModRuntime.Log, ModRuntime.Network.Manager, players, roamingNpcs);
             mopCompat = new MopCompatSync(ModRuntime.Log, ModRuntime.Network.Manager, players);
             looks = new LookSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
             outfits = new OutfitSync(ModRuntime.Log, ModRuntime.Network.Manager, ModRuntime.SettingsFolder);
@@ -1738,23 +1738,6 @@ namespace SummerSync.Unity
             }
             FrameMeter.Mark("roamingNpcs.LateUpdate");
 
-            if (!houseToyFailed && houseToy != null)
-            {
-                try
-                {
-                    bool uiBlocking = HostWorld.InMenu
-                        || (!chatFailed && chat != null && chat.IsOpen)
-                        || (!pickerFailed && picker != null && picker.IsOpen)
-                        || (!reportFailed && report != null && report.IsOpen);
-                    houseToy.LateUpdate(ModRuntime.Network.Now, HostWorld.InMenu ? null : localPlayer, uiBlocking);
-                }
-                catch (Exception exception)
-                {
-                    houseToyFailed = true;
-                    ModRuntime.Log.Error(LogCategory.General, "House prop failed until the main menu loads again. " + exception);
-                }
-            }
-
             // What the games made first: what is made here for another player is then found in the same frame.
             if (!spawnsFailed && !objectsFailed)
             {
@@ -1810,6 +1793,23 @@ namespace SummerSync.Unity
                 }
             }
             FrameMeter.Mark("objects.LateUpdate");
+
+            if (!houseToyFailed && houseToy != null)
+            {
+                try
+                {
+                    bool uiBlocking = HostWorld.InMenu
+                        || (!chatFailed && chat != null && chat.IsOpen)
+                        || (!pickerFailed && picker != null && picker.IsOpen)
+                        || (!reportFailed && report != null && report.IsOpen);
+                    houseToy.LateUpdate(ModRuntime.Network.Now, HostWorld.InMenu ? null : localPlayer, uiBlocking);
+                }
+                catch (Exception exception)
+                {
+                    houseToyFailed = true;
+                    ModRuntime.Log.Error(LogCategory.General, "House prop failed until the main menu loads again. " + exception);
+                }
+            }
 
             frameMeter.Add(FrameMeter.Part.Objects, ModRuntime.Network.Now);
 

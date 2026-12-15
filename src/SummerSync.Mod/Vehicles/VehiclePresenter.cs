@@ -1738,6 +1738,21 @@ namespace SummerSync.Unity.Vehicles
                 body.isKinematic = true;
                 body.useGravity = false;
             }
+            else if (vehicle == driven)
+            {
+                // Guarantee the driven vehicle is never left frozen or disabled by another mod (e.g. MOP) after hand-over.
+                if (body.isKinematic)
+                {
+                    body.isKinematic = false;
+                    body.WakeUp();
+                }
+                if (!body.useGravity) body.useGravity = true;
+                if (body.constraints != RigidbodyConstraints.None) body.constraints = RigidbodyConstraints.None;
+                CarDynamics cd = vehicle.Root != null ? vehicle.Root.GetComponent<CarDynamics>() : null;
+                if (cd != null && !cd.enabled) cd.enabled = true;
+                Axles ax = vehicle.Root != null ? vehicle.Root.GetComponent<Axles>() : null;
+                if (ax != null && !ax.enabled) ax.enabled = true;
+            }
 
             if (taken)
             {
@@ -3661,28 +3676,65 @@ namespace SummerSync.Unity.Vehicles
                 }
                 DropWorldAnchors();
                 Body.interpolation = interpolationBefore;
-                if (madeKinematic)
+                if (madeKinematic || Body.isKinematic)
                 {
                     madeKinematic = false;
                     Body.isKinematic = false;
-                    Body.WakeUp();
                 }
+                if (!Body.useGravity)
+                {
+                    Body.useGravity = true;
+                }
+                if (Body.constraints != RigidbodyConstraints.None)
+                {
+                    Body.constraints = RigidbodyConstraints.None;
+                }
+                Body.WakeUp();
 
-                if (controllerOff)
+                if (controller != null && (controllerOff || !controller.enabled))
                 {
                     controllerOff = false;
-                    if (controller != null)
-                    {
-                        controller.enabled = true;
-                    }
+                    controller.enabled = true;
+                }
+                else
+                {
+                    controllerOff = false;
                 }
 
-                if (drivetrainOff)
+                if (drivetrain != null && (drivetrainOff || !drivetrain.enabled))
                 {
                     drivetrainOff = false;
-                    if (drivetrain != null)
+                    drivetrain.enabled = true;
+                }
+                else
+                {
+                    drivetrainOff = false;
+                }
+
+                CarDynamics dynamics = Root != null ? Root.GetComponent<CarDynamics>() : null;
+                if (dynamics != null && !dynamics.enabled)
+                {
+                    dynamics.enabled = true;
+                }
+
+                Axles axles = Root != null ? Root.GetComponent<Axles>() : null;
+                if (axles != null)
+                {
+                    if (!axles.enabled)
                     {
-                        drivetrain.enabled = true;
+                        axles.enabled = true;
+                    }
+
+                    Wheel[] allWheels = axles.allWheels;
+                    if (allWheels != null)
+                    {
+                        for (int w = 0; w < allWheels.Length; w++)
+                        {
+                            if (allWheels[w] != null && !allWheels[w].enabled)
+                            {
+                                allWheels[w].enabled = true;
+                            }
+                        }
                     }
                 }
 

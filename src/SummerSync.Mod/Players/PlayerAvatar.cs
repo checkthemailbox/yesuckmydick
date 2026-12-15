@@ -85,6 +85,38 @@ namespace SummerSync.Unity.Players
             get { return head; }
         }
 
+        public Transform RootTransform
+        {
+            get { return root != null ? root.transform : null; }
+        }
+
+        public string DisplayName
+        {
+            get { return labelName; }
+        }
+
+        /// <summary>World pose at the avatar's rear pelvis (+Y points forward/slightly up into the pelvis).</summary>
+        public bool TryButtPose(out Vector3 basePos, out Quaternion rot)
+        {
+            basePos = Vector3.zero;
+            rot = Quaternion.identity;
+            if (!IsShown || root == null)
+            {
+                return false;
+            }
+
+            Vector3 fwd = head != null ? head.forward : root.transform.forward;
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude < 0.001f) fwd = Vector3.forward;
+            fwd.Normalize();
+
+            Vector3 intoDir = (fwd + Vector3.up * 0.25f).normalized;
+            Vector3 pelvis = root.transform.position + Vector3.up * 0.88f;
+            basePos = pelvis - intoDir * 0.15f;
+            rot = Quaternion.FromToRotation(Vector3.up, intoDir);
+            return true;
+        }
+
         /// <summary>The player wears a helmet, as their last pose says.</summary>
         public bool Helmeted { get; private set; }
 

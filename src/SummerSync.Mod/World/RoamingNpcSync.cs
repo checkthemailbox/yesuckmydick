@@ -146,6 +146,10 @@ namespace SummerSync.Unity.World
             public float LostSightTimer;
             public int ShotSeq;
             public int LastRemoteShotSeq;
+
+            // Butt-boost speed state (when pink vibrating prop is stuck in this NPC)
+            public bool ButtBoosted;
+            public bool ButtBoostTurbo;
         }
 
         private sealed class NpcTracerFx
@@ -477,8 +481,13 @@ namespace SummerSync.Unity.World
                 return;
             }
 
-            float moveSpeed = 1.28f;
-            if (r.PanicTimer > 0f)
+            float moveSpeed = r.ButtBoosted ? (r.ButtBoostTurbo ? 11.5f : 7.8f) : 1.28f;
+            if (r.ButtBoosted)
+            {
+                r.PauseTimer = 0f;
+            }
+
+            if (r.PanicTimer > 0f && !r.ButtBoosted)
             {
                 r.PanicTimer -= dt;
                 moveSpeed = 3.35f;
@@ -508,13 +517,65 @@ namespace SummerSync.Unity.World
 
             Vector3 dir = toTarget / dist;
             float targetYaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
-            r.Yaw = Mathf.MoveTowardsAngle(r.Yaw, targetYaw, dt * 145f);
+            r.Yaw = Mathf.MoveTowardsAngle(r.Yaw, targetYaw, dt * (r.ButtBoosted ? 360f : 145f));
 
             Vector3 forward = new Vector3(Mathf.Sin(r.Yaw * Mathf.Deg2Rad), 0f, Mathf.Cos(r.Yaw * Mathf.Deg2Rad));
             if (!TryAdvance(r, r.Position + forward * (moveSpeed * dt), dt, moveSpeed))
             {
                 PickNewWaypoint(r);
-                r.PauseTimer = 0.6f;
+                r.PauseTimer = r.ButtBoosted ? 0f : 0.6f;
+            }
+        }
+
+        public bool TryFindNearestAliveRoamer(Vector3 origin, Vector3 lookDir, float maxDist, out int foundSlot)
+        {
+            foundSlot = -1;
+            float bestDistSqr = maxDist * maxDist;
+            Vector3 dirNorm = lookDir.sqrMagnitude > 0.0001f ? lookDir.normalized : Vector3.forward;
+
+            for (int i = 0; i < roamers.Count; i++)
+            {
+                Roamer r = roamers[i];
+                if (r.Dead || r.Model == null || !r.Model.IsAlive) continue;
+
+                Vector3 center = r.Position + Vector3.up * 0.95f;
+                Vector3 to = center - origin;
+                float d2 = to.sqrMagnitude;
+                if (d2 > bestDistSqr || d2 < 0.01f) continue;
+                if (Vector3.Dot(to.normalized, dirNorm) < 0.25f) continue;
+
+                bestDistSqr = d2;
+                foundSlot = r.Slot;
+            }
+
+            return foundSlot >= 0;
+        }
+
+        public bool TryGetRoamerButtPose(int slot, out Vector3 basePos, out Quaternion rot)
+        {
+            basePos = Vector3.zero;
+            rot = Quaternion.identity;
+            if (slot < 0 || slot >= roamers.Count) return false;
+            Roamer r = roamers[slot];
+            if (r.Dead || r.Model == null || !r.Model.IsAlive) return false;
+
+            Vector3 fwd = new Vector3(Mathf.Sin(r.Yaw * Mathf.Deg2Rad), 0f, Mathf.Cos(r.Yaw * Mathf.Deg2Rad));
+            Vector3 intoDir = (fwd + Vector3.up * 0.25f).normalized;
+            Vector3 pelvis = r.Position + Vector3.up * 0.88f;
+            basePos = pelvis - intoDir * 0.15f;
+            rot = Quaternion.FromToRotation(Vector3.up, intoDir);
+            return true;
+        }
+
+        public void SetRoamerButtBoost(int slot, bool active, bool turbo)
+        {
+            if (slot < 0 || slot >= roamers.Count) return;
+            Roamer r = roamers[slot];
+            r.ButtBoosted = active;
+            r.ButtBoostTurbo = turbo;
+            if (active && !r.Dead)
+            {
+                r.PauseTimer = 0f;
             }
         }
 
@@ -1054,6 +1115,8 @@ namespace SummerSync.Unity.World
             DisarmRoamer(r, false);
 
             r.Dead = true;
+            r.ButtBoosted = false;
+            r.ButtBoostTurbo = false;
             r.CorpseHidden = false;
             r.DeadElapsed = 0f;
             r.Hp = 0f;

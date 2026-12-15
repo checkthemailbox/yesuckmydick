@@ -3,6 +3,7 @@ using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 using SummerSync.Core.World;
 using SummerSync.Unity.Assets;
+using SummerSync.Unity.Players;
 using SummerSync.Unity.Weapons;
 using UnityEngine;
 
@@ -13,17 +14,25 @@ namespace SummerSync.Unity.World
     /// (standing upright on the player's bed in BEDROOM1).
     /// - Uses MSC's native pickup layer (19 / "PART") so you can pick it up, carry it, place it
     ///   in vehicles, and throw it with MSC's normal hands.
-    /// - Press F while looking at it or holding it to cycle vibration (OFF -> ON -> TURBO -> OFF)
-    ///   with high-frequency visual jitter, surface buzzing/scooting physics, glowing LED, and
-    ///   looping 3D spatialized motor buzz audio.
-    /// - Vibration mode syncs across multiplayer peers via TallyReplication ("prop/dildo").
+    /// - Press F while looking at it, holding it, or boosted by it to cycle vibration
+    ///   (OFF -> ON -> TURBO -> OFF) with visual jitter, surface buzzing/scooting physics, glowing LED,
+    ///   and looping 3D spatialized motor buzz audio.
+    /// - Hold it and press E near another player or roaming NPC (or yourself) to stick it in their butt
+    ///   for a massive speed boost (2.4x on ON, 3.5x on TURBO; NPCs turbo-sprint around!). Press E again
+    ///   to pull it back out. Syncs over multiplayer via TallyReplication ("prop/dildo").
     /// </summary>
     internal sealed class HouseToySync
     {
         private const string TallyKey = "prop/dildo";
+        private const string HandPath = "Pivot/AnimPivot/Camera/FPSCamera/1Hand_Assemble/Hand";
         private const int PickableLayer = 19;
         private const int HeldLayer = 16;
+        private const int TargetNone = 0;
+        private const int TargetPlayer = 1;
+        private const int TargetRoamer = 2;
+        private const int SoloLocalId = 255;
         private const float InteractRange = 2.6f;
+        private const float StickRange = 2.9f;
 
         private static readonly string[] SpawnAnchors =
         {
@@ -34,11 +43,15 @@ namespace SummerSync.Unity.World
 
         private readonly Logger log;
         private readonly NetworkManager manager;
+        private readonly PlayerPresenter players;
+        private readonly RoamingNpcSync roamingNpcs;
         private TallyReplication currentTallies;
 
         private GameObject root;
         private Transform visual;
         private Rigidbody body;
+        private BoxCollider baseCol;
+        private CapsuleCollider shaftCol;
         private AudioSource buzzSource;
         private AudioClip buzzClip;
         private Renderer ledRenderer;
@@ -48,19 +61,37 @@ namespace SummerSync.Unity.World
 
         private int mode; // 0 = Off, 1 = On, 2 = Turbo
         private int toggleSeq;
+        private int targetKind; // 0 = loose, 1 = player, 2 = roamer
+        private int targetId;
+        private int boostedRoamerSlot = -1;
+
         private float buzzPhase;
         private float scootTimer;
         private bool lookingOrHolding;
         private bool isHeld;
+        private bool localBoosted;
+        private bool canPullFromOther;
+        private int hoverTargetKind;
+        private int hoverTargetId;
+        private string hoverTargetName;
         private double nextSpawnRetry;
 
-        private Texture2D hudDarkTex;
-        private GUIStyle promptStyle;
+        private CharacterController cachedCc;
+        private CharacterMotor cachedMotor;
+        private Transform cachedPlayerTf;
 
-        public HouseToySync(Logger log, NetworkManager manager)
+        private Texture2D hudDarkTex;
+        private Texture2D hudPinkTex;
+        private GUIStyle promptStyle;
+        private GUIStyle boostTitleStyle;
+        private GUIStyle boostSubStyle;
+
+        public HouseToySync(Logger log, NetworkManager manager, PlayerPresenter players, RoamingNpcSync roamingNpcs)
         {
             this.log = log;
             this.manager = manager;
+            this.players = players;
+            this.roamingNpcs = roamingNpcs;
         }
 
         public void LateUpdate(double now, Transform localPlayer, bool blockInput)
@@ -69,10 +100,20 @@ namespace SummerSync.Unity.World
 
             if (localPlayer == null)
             {
+                ClearRoamerBoost();
                 DestroyProp();
-                lookingOrHolding = false;
-                isHeld = false;
+                ResetHudFlags();
+                cachedPlayerTf = null;
+                cachedCc = null;
+                cachedMotor = null;
                 return;
+            }
+
+            if (cachedPlayerTf != localPlayer)
+            {
+                cachedPlayerTf = localPlayer;
+                cachedCc = localPlayer.GetComponent<CharacterController>();
+                cachedMotor = localPlayer.GetComponent<CharacterMotor>();
             }
 
             if (root == null)
@@ -83,13 +124,15 @@ namespace SummerSync.Unity.World
                     TrySpawnInHouse();
                 }
 
-                lookingOrHolding = false;
-                isHeld = false;
+                ResetHudFlags();
                 return;
             }
 
-            // Recover back onto the bed if somehow blasted out of the world.
-            if (root.transform.position.y < -25f)
+            float dt = Time.deltaTime;
+            int localId = GetLocalPlayerId();
+
+            // Recover back onto the bed if somehow blasted out of the world while loose.
+            if (targetKind == TargetNone && root.transform.position.y < -25f)
             {
                 root.transform.position = spawnPosition;
                 root.transform.rotation = Quaternion.identity;
@@ -100,15 +143,341 @@ namespace SummerSync.Unity.World
                 }
             }
 
-            isHeld = root.layer == HeldLayer || root.transform.IsChildOf(localPlayer);
-            lookingOrHolding = isHeld || IsPlayerLookingAtProp(localPlayer);
+            // Update attachment pose & active speed boost!
+            localBoosted = false;
+            canPullFromOther = false;
+            hoverTargetKind = TargetNone;
+            hoverTargetId = 0;
+            hoverTargetName = null;
 
-            if (lookingOrHolding && !blockInput && !Cursor.visible && Input.GetKeyDown(KeyCode.F))
+            if (targetKind != TargetNone)
             {
-                SetMode((mode + 1) % 3, true);
+                UpdateAttachedState(dt, localPlayer, localId);
+            }
+            else
+            {
+                ClearRoamerBoost();
             }
 
-            UpdateVibration(Time.deltaTime);
+            isHeld = targetKind == TargetNone && (root.layer == HeldLayer || root.transform.IsChildOf(localPlayer));
+            lookingOrHolding = isHeld || (targetKind == TargetNone && IsPlayerLookingAtProp(localPlayer));
+
+            // Check stick-in target while holding the dildo loose in hand.
+            if (isHeld)
+            {
+                DetectStickTarget(localPlayer);
+            }
+
+            if (!blockInput && !Cursor.visible)
+            {
+                HandleInput(localPlayer, localId);
+            }
+
+            UpdateVibration(dt);
+        }
+
+        private void HandleInput(Transform localPlayer, int localId)
+        {
+            // F cycles vibration OFF -> ON -> TURBO -> OFF when looking at it, holding it, or boosted by it.
+            if ((lookingOrHolding || localBoosted || canPullFromOther) && Input.GetKeyDown(KeyCode.F))
+            {
+                int nextMode = (targetKind != TargetNone && mode == 2) ? 1 : (mode + 1) % 3;
+                SetState(nextMode, targetKind, targetId, true);
+            }
+
+            if (!Input.GetKeyDown(KeyCode.E))
+            {
+                return;
+            }
+
+            // Pull out if currently stuck in someone (yourself, a friend nearby, or a roaming NPC nearby).
+            if (targetKind != TargetNone)
+            {
+                if (localBoosted || canPullFromOther)
+                {
+                    DetachAndDrop(localPlayer, true);
+                }
+
+                return;
+            }
+
+            // Stick into a nearby friend's butt, a nearby roaming NPC's butt, or self-boost while holding it!
+            if (isHeld)
+            {
+                int newKind = hoverTargetKind != TargetNone ? hoverTargetKind : TargetPlayer;
+                int newId = hoverTargetKind != TargetNone ? hoverTargetId : localId;
+                int newMode = mode == 0 ? 1 : mode;
+
+                ReleaseFromLocalHand(localPlayer);
+                SetState(newMode, newKind, newId, true);
+            }
+        }
+
+        private void DetectStickTarget(Transform localPlayer)
+        {
+            Camera cam = FindCamera(localPlayer);
+            if (cam == null) return;
+            Vector3 origin = cam.transform.position;
+            Vector3 lookDir = cam.transform.forward;
+
+            // Priority 1: Another multiplayer player standing right in front of you!
+            if (players != null)
+            {
+                byte pid;
+                string pname;
+                PlayerAvatar av;
+                if (players.TryFindNearestShownAvatar(origin, lookDir, StickRange, out pid, out pname, out av))
+                {
+                    hoverTargetKind = TargetPlayer;
+                    hoverTargetId = pid;
+                    hoverTargetName = pname;
+                    return;
+                }
+            }
+
+            // Priority 2: Any alive roaming MSC NPC right in front of you!
+            if (roamingNpcs != null)
+            {
+                int slot;
+                if (roamingNpcs.TryFindNearestAliveRoamer(origin, lookDir, StickRange, out slot))
+                {
+                    hoverTargetKind = TargetRoamer;
+                    hoverTargetId = slot;
+                    hoverTargetName = "NPC";
+                }
+            }
+        }
+
+        private void UpdateAttachedState(float dt, Transform localPlayer, int localId)
+        {
+            EnsureAttachedPhysics(true);
+
+            if (targetKind == TargetPlayer)
+            {
+                ClearRoamerBoost();
+
+                if (targetId == localId)
+                {
+                    localBoosted = true;
+                    Vector3 basePos;
+                    Quaternion rot;
+                    ComputeLocalPlayerButtPose(localPlayer, out basePos, out rot);
+                    root.transform.position = basePos;
+                    root.transform.rotation = rot;
+
+                    ApplyLocalPlayerSpeedBoost(dt, localPlayer);
+                    return;
+                }
+
+                // Stuck in another player's butt!
+                PlayerAvatar av;
+                Vector3 pos;
+                Quaternion r;
+                if (players != null && players.TryGetAvatar((byte)targetId, out av) && av != null && av.TryButtPose(out pos, out r))
+                {
+                    root.transform.position = pos;
+                    root.transform.rotation = r;
+                    canPullFromOther = (pos - localPlayer.position).sqrMagnitude <= StickRange * StickRange;
+                    return;
+                }
+
+                // Remote player disconnected or left world: detach cleanly locally.
+                DetachAndDrop(localPlayer, false);
+                return;
+            }
+
+            if (targetKind == TargetRoamer)
+            {
+                Vector3 pos;
+                Quaternion r;
+                if (roamingNpcs != null && roamingNpcs.TryGetRoamerButtPose(targetId, out pos, out r))
+                {
+                    root.transform.position = pos;
+                    root.transform.rotation = r;
+                    if (boostedRoamerSlot != targetId)
+                    {
+                        ClearRoamerBoost();
+                        boostedRoamerSlot = targetId;
+                    }
+
+                    roamingNpcs.SetRoamerButtBoost(targetId, mode > 0, mode == 2);
+                    canPullFromOther = (pos - localPlayer.position).sqrMagnitude <= (StickRange + 0.6f) * (StickRange + 0.6f);
+                    return;
+                }
+
+                // NPC died or despawned: pop it back out right where it was!
+                DetachAndDrop(localPlayer, true);
+            }
+        }
+
+        private void ApplyLocalPlayerSpeedBoost(float dt, Transform localPlayer)
+        {
+            if (dt <= 0f || mode <= 0 || localPlayer.parent != null)
+            {
+                return;
+            }
+
+            if (cachedCc == null || !cachedCc.enabled || cachedMotor == null || !cachedMotor.enabled)
+            {
+                return;
+            }
+
+            Vector3 vel = cachedMotor.movement != null ? cachedMotor.movement.velocity : Vector3.zero;
+            Vector3 flatVel = new Vector3(vel.x, 0f, vel.z);
+            float speedSq = flatVel.sqrMagnitude;
+            if (speedSq < 0.06f)
+            {
+                return;
+            }
+
+            // ON = 2.4x speed, TURBO = 3.5x speed!
+            float multiplier = mode == 2 ? 3.5f : 2.4f;
+            Vector3 extra = flatVel * (multiplier - 1f);
+            float maxExtra = mode == 2 ? 26f : 15f;
+            float mag = extra.magnitude;
+            if (mag > maxExtra)
+            {
+                extra = (extra / mag) * maxExtra;
+            }
+
+            Vector3 step = extra * dt;
+            if (cachedCc.isGrounded)
+            {
+                step.y = -1.2f * dt;
+            }
+
+            cachedCc.Move(step);
+
+            if (WeaponDestruction.Active != null && mode == 2 && speedSq > 2.5f)
+            {
+                WeaponDestruction.Active.AddCameraShake(0.055f);
+            }
+        }
+
+        private void ComputeLocalPlayerButtPose(Transform localPlayer, out Vector3 basePos, out Quaternion rot)
+        {
+            Camera cam = FindCamera(localPlayer);
+            Vector3 fwd = cam != null ? cam.transform.forward : localPlayer.forward;
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude < 0.001f) fwd = Vector3.forward;
+            fwd.Normalize();
+
+            Vector3 intoDir = (fwd + Vector3.up * 0.25f).normalized;
+            Vector3 pelvis = localPlayer.position + Vector3.up * 0.55f;
+            basePos = pelvis - intoDir * 0.20f;
+            rot = Quaternion.FromToRotation(Vector3.up, intoDir);
+        }
+
+        private void DetachAndDrop(Transform localPlayer, bool publish)
+        {
+            ClearRoamerBoost();
+
+            Vector3 dropPos = root != null ? root.transform.position : (localPlayer.position + Vector3.up * 0.8f);
+            Vector3 popVel = Vector3.up * 1.4f;
+            if (localBoosted)
+            {
+                Camera cam = FindCamera(localPlayer);
+                Vector3 fwd = cam != null ? cam.transform.forward : localPlayer.forward;
+                fwd.y = 0f;
+                if (fwd.sqrMagnitude < 0.001f) fwd = Vector3.forward;
+                fwd.Normalize();
+                dropPos = localPlayer.position + fwd * 0.65f + Vector3.up * 0.65f;
+                popVel = fwd * 1.6f + Vector3.up * 1.2f;
+            }
+
+            SetState(mode, TargetNone, 0, publish);
+            EnsureAttachedPhysics(false);
+
+            if (root != null)
+            {
+                root.transform.parent = null;
+                root.transform.position = dropPos;
+                root.transform.rotation = Quaternion.identity;
+            }
+
+            if (body != null && !body.isKinematic)
+            {
+                body.velocity = popVel;
+                body.angularVelocity = UnityEngine.Random.insideUnitSphere * 3f;
+                body.WakeUp();
+            }
+        }
+
+        private void ReleaseFromLocalHand(Transform localPlayer)
+        {
+            if (root == null) return;
+
+            Transform hand = localPlayer != null ? localPlayer.Find(HandPath) : null;
+            if (hand != null && body != null)
+            {
+                FixedJoint[] joints = hand.GetComponents<FixedJoint>();
+                for (int i = 0; i < joints.Length; i++)
+                {
+                    if (joints[i] != null && joints[i].connectedBody == body)
+                    {
+                        UnityEngine.Object.Destroy(joints[i]);
+                    }
+                }
+            }
+
+            if (root.transform.parent != null)
+            {
+                root.transform.parent = null;
+            }
+        }
+
+        private void EnsureAttachedPhysics(bool attached)
+        {
+            if (root == null) return;
+
+            if (attached)
+            {
+                if (root.transform.parent != null) root.transform.parent = null;
+                if (root.layer != 0) root.layer = 0;
+                if (baseCol != null && baseCol.enabled) baseCol.enabled = false;
+                if (shaftCol != null && shaftCol.enabled) shaftCol.enabled = false;
+                if (body != null)
+                {
+                    if (!body.isKinematic)
+                    {
+                        body.velocity = Vector3.zero;
+                        body.angularVelocity = Vector3.zero;
+                        body.isKinematic = true;
+                    }
+                    body.useGravity = false;
+                }
+            }
+            else
+            {
+                if (root.layer != PickableLayer && root.layer != HeldLayer) root.layer = PickableLayer;
+                if (baseCol != null && !baseCol.enabled) baseCol.enabled = true;
+                if (shaftCol != null && !shaftCol.enabled) shaftCol.enabled = true;
+                if (body != null)
+                {
+                    if (body.isKinematic) body.isKinematic = false;
+                    body.useGravity = true;
+                }
+            }
+        }
+
+        private void ClearRoamerBoost()
+        {
+            if (boostedRoamerSlot >= 0 && roamingNpcs != null)
+            {
+                roamingNpcs.SetRoamerButtBoost(boostedRoamerSlot, false, false);
+            }
+
+            boostedRoamerSlot = -1;
+        }
+
+        private int GetLocalPlayerId()
+        {
+            if (manager != null && manager.Session != null && manager.Session.State == SessionState.Connected)
+            {
+                return manager.Session.LocalPlayerId;
+            }
+
+            return SoloLocalId;
         }
 
         private void TrySpawnInHouse()
@@ -127,12 +496,11 @@ namespace SummerSync.Unity.World
             root.transform.position = at;
             root.transform.rotation = Quaternion.identity;
 
-            // Flat base collider so it stands upright cleanly on beds/tables + capsule along the shaft.
-            BoxCollider baseCol = root.AddComponent<BoxCollider>();
+            baseCol = root.AddComponent<BoxCollider>();
             baseCol.center = new Vector3(0f, 0.014f, 0f);
             baseCol.size = new Vector3(0.068f, 0.028f, 0.068f);
 
-            CapsuleCollider shaftCol = root.AddComponent<CapsuleCollider>();
+            shaftCol = root.AddComponent<CapsuleCollider>();
             shaftCol.center = new Vector3(0f, 0.125f, 0f);
             shaftCol.radius = 0.022f;
             shaftCol.height = 0.235f;
@@ -150,7 +518,6 @@ namespace SummerSync.Unity.World
             visGo.transform.localRotation = Quaternion.identity;
             visual = visGo.transform;
 
-            // Glossy hot-pink contoured silicone body (revolved 24x22 smooth lathe mesh).
             var bodyGo = new GameObject("SiliconeBody");
             bodyGo.layer = PickableLayer;
             bodyGo.transform.parent = visual;
@@ -161,7 +528,6 @@ namespace SummerSync.Unity.World
             MeshRenderer mr = bodyGo.AddComponent<MeshRenderer>();
             mr.material = CreatePinkSiliconeMaterial();
 
-            // Brushed silver twist-cap base ring.
             GameObject cap = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             cap.name = "BaseCap";
             cap.layer = PickableLayer;
@@ -172,7 +538,6 @@ namespace SummerSync.Unity.World
             cap.transform.localScale = new Vector3(0.066f, 0.011f, 0.066f);
             cap.GetComponent<Renderer>().material = MeshBundle.CreateMaterial(SsmMaterialKind.Chrome, new Color32(210, 212, 218, 255));
 
-            // Glowing power indicator LED on the base collar.
             GameObject led = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             led.name = "PowerLed";
             led.layer = PickableLayer;
@@ -196,7 +561,6 @@ namespace SummerSync.Unity.World
             ledLight.intensity = 0f;
             ledLight.enabled = false;
 
-            // Looping 3D spatialized vibrator buzz audio source.
             buzzClip = BuildBuzzClip();
             buzzSource = root.AddComponent<AudioSource>();
             buzzSource.clip = buzzClip;
@@ -216,17 +580,29 @@ namespace SummerSync.Unity.World
             }
         }
 
-        private void SetMode(int newMode, bool publish)
+        private void SetState(int newMode, int newKind, int newId, bool publish)
         {
             mode = Mathf.Clamp(newMode, 0, 2);
+            targetKind = newKind;
+            targetId = newId;
             toggleSeq++;
+
+            if (targetKind == TargetNone)
+            {
+                ClearRoamerBoost();
+                EnsureAttachedPhysics(false);
+            }
+            else
+            {
+                EnsureAttachedPhysics(true);
+            }
 
             if (buzzSource != null)
             {
                 AudioClip click = WeaponAudio.DryClick;
                 if (click != null)
                 {
-                    buzzSource.PlayOneShot(click, 0.45f);
+                    buzzSource.PlayOneShot(click, 0.55f);
                 }
             }
 
@@ -234,7 +610,7 @@ namespace SummerSync.Unity.World
 
             if (publish && currentTallies != null && manager.Session != null && manager.Session.State == SessionState.Connected)
             {
-                currentTallies.Set(TallyKey, new[] { mode, toggleSeq });
+                currentTallies.Set(TallyKey, new[] { mode, toggleSeq, targetKind, targetId });
             }
         }
 
@@ -287,8 +663,8 @@ namespace SummerSync.Unity.World
             }
 
             float freq = mode == 2 ? 96f : 62f;
-            float ampPos = mode == 2 ? 0.0048f : 0.0024f;
-            float ampRot = mode == 2 ? 5.2f : 2.6f;
+            float ampPos = mode == 2 ? 0.0052f : 0.0026f;
+            float ampRot = mode == 2 ? 5.6f : 2.8f;
 
             buzzPhase += dt * freq;
             float sx = Mathf.Sin(buzzPhase * 6.283185f);
@@ -308,18 +684,17 @@ namespace SummerSync.Unity.World
 
             if (ledLight != null)
             {
-                ledLight.intensity = (mode == 2 ? 1.15f : 0.65f) * pulse;
+                ledLight.intensity = (mode == 2 ? 1.25f : 0.70f) * pulse;
             }
 
-            // Louder rattle when vibrating directly on a table/floor/car surface; softer hum in your hand.
             if (buzzSource != null)
             {
-                float targetVol = mode == 2 ? (isHeld ? 0.52f : 0.78f) : (isHeld ? 0.34f : 0.52f);
+                bool mutedGrip = isHeld || localBoosted;
+                float targetVol = mode == 2 ? (mutedGrip ? 0.55f : 0.78f) : (mutedGrip ? 0.36f : 0.52f);
                 buzzSource.volume = Mathf.Lerp(buzzSource.volume, targetVol, dt * 8f);
             }
 
-            // Physically rattle, spin, and scoot across surfaces when resting free!
-            if (!isHeld && body != null && !body.isKinematic)
+            if (targetKind == TargetNone && !isHeld && body != null && !body.isKinematic)
             {
                 scootTimer -= dt;
                 if (scootTimer <= 0f)
@@ -346,8 +721,7 @@ namespace SummerSync.Unity.World
 
         private bool IsPlayerLookingAtProp(Transform localPlayer)
         {
-            Camera cam = localPlayer.GetComponentInChildren<Camera>();
-            if (cam == null || !cam.enabled) cam = Camera.main;
+            Camera cam = FindCamera(localPlayer);
             if (cam == null) return false;
 
             if ((root.transform.position - cam.transform.position).sqrMagnitude > (InteractRange + 0.6f) * (InteractRange + 0.6f))
@@ -367,6 +741,20 @@ namespace SummerSync.Unity.World
             }
 
             return false;
+        }
+
+        private static Camera FindCamera(Transform localPlayer)
+        {
+            if (localPlayer != null)
+            {
+                Camera childCam = localPlayer.GetComponentInChildren<Camera>();
+                if (childCam != null && childCam.enabled)
+                {
+                    return childCam;
+                }
+            }
+
+            return Camera.main;
         }
 
         private static bool TryFindSpawnPoint(out Vector3 pos)
@@ -416,7 +804,6 @@ namespace SummerSync.Unity.World
 
         private static Mesh BuildRevolvedMesh()
         {
-            // Smooth contoured profile (height in meters, radius in meters) from flared base to rounded tip.
             float[] ys =
             {
                 0.000f, 0.004f, 0.012f, 0.022f, 0.032f, 0.048f, 0.068f, 0.090f,
@@ -439,7 +826,6 @@ namespace SummerSync.Unity.World
             for (int r = 0; r < rings; r++)
             {
                 float vCoord = ys[r] / 0.242f;
-                // Gentle natural slight curve along +Z near the upper half.
                 float curveZ = r > 6 ? Mathf.Sin(((r - 6f) / (rings - 7f)) * Mathf.PI * 0.75f) * 0.0085f : 0f;
                 for (int s = 0; s < segs; s++)
                 {
@@ -453,7 +839,6 @@ namespace SummerSync.Unity.World
                 }
             }
 
-            // Bottom cap center vertex
             int bottomCenter = rings * segs;
             verts[bottomCenter] = Vector3.zero;
             uvs[bottomCenter] = new Vector2(0.5f, 0f);
@@ -500,12 +885,11 @@ namespace SummerSync.Unity.World
         private static AudioClip BuildBuzzClip()
         {
             const int sampleRate = 22050;
-            const int length = sampleRate; // Exactly 1.0 s for a seamless loop
+            const int length = sampleRate;
             var data = new float[length];
             for (int i = 0; i < length; i++)
             {
                 float t = i / (float)sampleRate;
-                // Integer harmonic frequencies so start and end align seamlessly with zero click.
                 float mod = 0.84f + 0.16f * Mathf.Sin(2f * Mathf.PI * 19f * t);
                 float motor =
                     0.50f * Mathf.Sin(2f * Mathf.PI * 114f * t) +
@@ -522,34 +906,105 @@ namespace SummerSync.Unity.World
 
         public void OnGUI()
         {
-            if (!lookingOrHolding || Cursor.visible || root == null)
+            if (Cursor.visible || root == null)
             {
                 return;
             }
 
+            if (!lookingOrHolding && !localBoosted && !canPullFromOther)
+            {
+                return;
+            }
+
+            EnsureHudStyles();
+
+            if (localBoosted)
+            {
+                float bw = 310f;
+                float bh = 46f;
+                float bx = (Screen.width - bw) * 0.5f;
+                float by = Screen.height - 116f;
+                GUI.DrawTexture(new Rect(bx, by, bw, bh), hudDarkTex);
+                GUI.DrawTexture(new Rect(bx, by, bw, 3f), hudPinkTex);
+                string title = mode == 2 ? "TURBO BUTT BOOST! (3.5x SPEED)" : "BUTT BOOST ACTIVE! (2.4x SPEED)";
+                GUI.Label(new Rect(bx, by + 5f, bw, 20f), title, boostTitleStyle);
+                GUI.Label(new Rect(bx, by + 24f, bw, 18f), "[E] PULL OUT   |   [F] TOGGLE TURBO", boostSubStyle);
+                return;
+            }
+
+            string label;
+            if (canPullFromOther)
+            {
+                label = "[E] PULL DILDO OUT   |   [F] TOGGLE TURBO";
+            }
+            else if (isHeld)
+            {
+                if (hoverTargetKind == TargetPlayer && !string.IsNullOrEmpty(hoverTargetName))
+                {
+                    label = "[E] STICK IN " + hoverTargetName.ToUpperInvariant() + "'S BUTT (SPEED BOOST!)   |   [F] VIBRATE";
+                }
+                else if (hoverTargetKind == TargetRoamer)
+                {
+                    label = "[E] STICK IN NPC'S BUTT (TURBO BOOST!)   |   [F] VIBRATE";
+                }
+                else
+                {
+                    string vtxt = mode == 0 ? "ON" : (mode == 1 ? "TURBO" : "OFF");
+                    label = "[E] SELF BUTT BOOST   |   [F] VIBRATE (" + vtxt + ")";
+                }
+            }
+            else
+            {
+                if (mode == 0) label = "[F] TURN VIBRATOR ON   |   [LMB] PICK UP";
+                else if (mode == 1) label = "[F] VIBRATOR: ON (TURBO)   |   [LMB] PICK UP";
+                else label = "[F] VIBRATOR: TURBO (OFF)   |   [LMB] PICK UP";
+            }
+
+            float w = 440f;
+            float h = 28f;
+            var rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.62f, w, h);
+            GUI.DrawTexture(rect, hudDarkTex);
+            GUI.Label(rect, label, promptStyle);
+        }
+
+        private void EnsureHudStyles()
+        {
             if (hudDarkTex == null)
             {
                 hudDarkTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                hudDarkTex.SetPixel(0, 0, new Color(0.06f, 0.06f, 0.08f, 0.78f));
+                hudDarkTex.SetPixel(0, 0, new Color(0.06f, 0.06f, 0.08f, 0.80f));
                 hudDarkTex.Apply();
+
+                hudPinkTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                hudPinkTex.SetPixel(0, 0, new Color(1.0f, 0.28f, 0.62f, 0.95f));
+                hudPinkTex.Apply();
 
                 promptStyle = new GUIStyle(GUI.skin.label);
                 promptStyle.fontSize = 13;
                 promptStyle.fontStyle = FontStyle.Bold;
                 promptStyle.alignment = TextAnchor.MiddleCenter;
                 promptStyle.normal.textColor = new Color(1.0f, 0.62f, 0.82f);
+
+                boostTitleStyle = new GUIStyle(promptStyle);
+                boostTitleStyle.fontSize = 13;
+                boostTitleStyle.normal.textColor = new Color(1.0f, 0.45f, 0.78f);
+
+                boostSubStyle = new GUIStyle(GUI.skin.label);
+                boostSubStyle.fontSize = 10;
+                boostSubStyle.alignment = TextAnchor.MiddleCenter;
+                boostSubStyle.normal.textColor = new Color(0.88f, 0.88f, 0.90f);
             }
+        }
 
-            string label;
-            if (mode == 0) label = isHeld ? "[F] TURN VIBRATOR ON" : "[F] TURN VIBRATOR ON   |   [LMB] PICK UP";
-            else if (mode == 1) label = isHeld ? "[F] VIBRATOR: ON  (PRESS F FOR TURBO)" : "[F] VIBRATOR: ON (TURBO)   |   [LMB] PICK UP";
-            else label = isHeld ? "[F] VIBRATOR: TURBO  (PRESS F TO TURN OFF)" : "[F] VIBRATOR: TURBO (OFF)   |   [LMB] PICK UP";
-
-            float w = 340f;
-            float h = 28f;
-            var rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.62f, w, h);
-            GUI.DrawTexture(rect, hudDarkTex);
-            GUI.Label(rect, label, promptStyle);
+        private void ResetHudFlags()
+        {
+            lookingOrHolding = false;
+            isHeld = false;
+            localBoosted = false;
+            canPullFromOther = false;
+            hoverTargetKind = TargetNone;
+            hoverTargetId = 0;
+            hoverTargetName = null;
         }
 
         private void SyncTallies()
@@ -572,6 +1027,22 @@ namespace SummerSync.Unity.World
             {
                 toggleSeq = values[1];
                 mode = Mathf.Clamp(values[0], 0, 2);
+                if (values.Length >= 4)
+                {
+                    targetKind = values[2];
+                    targetId = values[3];
+                }
+
+                if (targetKind == TargetNone)
+                {
+                    ClearRoamerBoost();
+                    EnsureAttachedPhysics(false);
+                }
+                else
+                {
+                    EnsureAttachedPhysics(true);
+                }
+
                 ApplyModeVisualsAndAudio();
             }
         }
@@ -586,6 +1057,8 @@ namespace SummerSync.Unity.World
 
             visual = null;
             body = null;
+            baseCol = null;
+            shaftCol = null;
             buzzSource = null;
             ledRenderer = null;
             ledLight = null;
@@ -595,6 +1068,7 @@ namespace SummerSync.Unity.World
 
         public void Dispose()
         {
+            ClearRoamerBoost();
             if (currentTallies != null)
             {
                 currentTallies.StateWanted -= OnTallyState;
@@ -603,6 +1077,7 @@ namespace SummerSync.Unity.World
 
             DestroyProp();
             if (hudDarkTex != null) { UnityEngine.Object.Destroy(hudDarkTex); hudDarkTex = null; }
+            if (hudPinkTex != null) { UnityEngine.Object.Destroy(hudPinkTex); hudPinkTex = null; }
         }
     }
 }

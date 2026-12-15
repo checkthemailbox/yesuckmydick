@@ -113,6 +113,44 @@ namespace SummerSync.Unity.Players
             return avatars.TryGetValue(id, out avatar);
         }
 
+        public bool TryFindNearestShownAvatar(Vector3 origin, Vector3 lookDir, float maxDist, out byte foundId, out string foundName, out PlayerAvatar foundAvatar)
+        {
+            foundId = 0;
+            foundName = null;
+            foundAvatar = null;
+            float bestDistSqr = maxDist * maxDist;
+            Vector3 dirNorm = lookDir.sqrMagnitude > 0.0001f ? lookDir.normalized : Vector3.forward;
+
+            foreach (KeyValuePair<byte, PlayerAvatar> pair in avatars)
+            {
+                PlayerAvatar av = pair.Value;
+                if (av == null || !av.IsAlive || !av.IsShown || av.RootTransform == null)
+                {
+                    continue;
+                }
+
+                Vector3 center = av.RootTransform.position + Vector3.up * 0.95f;
+                Vector3 to = center - origin;
+                float d2 = to.sqrMagnitude;
+                if (d2 > bestDistSqr || d2 < 0.01f)
+                {
+                    continue;
+                }
+
+                if (Vector3.Dot(to.normalized, dirNorm) < 0.25f)
+                {
+                    continue;
+                }
+
+                bestDistSqr = d2;
+                foundId = pair.Key;
+                foundName = string.IsNullOrEmpty(av.DisplayName) ? ("Player " + pair.Key) : av.DisplayName;
+                foundAvatar = av;
+            }
+
+            return foundAvatar != null;
+        }
+
         public string Say(byte id, int kind, int variation)
         {
             PlayerAvatar avatar;
