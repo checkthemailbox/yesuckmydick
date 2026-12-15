@@ -1337,6 +1337,7 @@ namespace SummerSync.Unity
             MusicImport.Update(HostWorld.InMenu, ModRuntime.ImportMusic, ModRuntime.Network.Now, ModRuntime.Log);
             CdSync.Update(ModRuntime.Network.Manager, ModRuntime.Log, ModRuntime.Network.Now, ModRuntime.SettingsFolder);
             ArtSync.Update(ModRuntime.Network.Manager, ModRuntime.Log, ModRuntime.Network.Now, ModRuntime.SettingsFolder);
+            GarageFlagOverride.Update(HostWorld.InMenu, ModRuntime.Network.Now, ModRuntime.Log);
             if (!updaterFailed)
             {
                 try
