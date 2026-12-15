@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <DebugType>none</DebugType>
+    <Version>1.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.InteropServices.GuidAttribute">
+      <_Parameter1>7af00b2b-1729-4d59-b775-18f5ef764518</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+  <Import Project="../../build/GameReferences.targets" />
+</Project>
