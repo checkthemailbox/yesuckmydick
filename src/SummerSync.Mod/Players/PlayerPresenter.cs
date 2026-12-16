@@ -217,12 +217,17 @@ namespace SummerSync.Unity.Players
             localInWorld = probe.TryRead(now, out localPose);
             if (localInWorld)
             {
+                bool noclip = SummerSync.Unity.World.CheatBoxCompat.NoclipActive();
                 // At the wheel, what goes out is where the player sits in the vehicle, not where that is in the world.
-                vehicles.Localise(ref localPose);
-                if (localPose.Parent == 0 && Npcs != null)
+                // While noclip moves the player directly, the pose stays in the world so the others see them fly.
+                if (!noclip)
                 {
-                    // On the bus, likewise: where the player is on it.
-                    Npcs.Localise(probe.Body, ref localPose);
+                    vehicles.Localise(ref localPose);
+                    if (localPose.Parent == 0 && Npcs != null)
+                    {
+                        // On the bus, likewise: where the player is on it.
+                        Npcs.Localise(probe.Body, ref localPose);
+                    }
                 }
             }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using MSCLoader;
@@ -6,6 +7,7 @@ using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 using SummerSync.Core.World;
 using SummerSync.Unity.Vehicles;
+using SummerSync.Unity.World;
 using UnityEngine;
 
 namespace SummerSync.Unity.Objects
@@ -42,7 +44,14 @@ namespace SummerSync.Unity.Objects
         private Mod grabMod;
         private FieldInfo rbField;
         private FieldInfo parentField;
+        private FieldInfo createItemField;
+        private PropertyInfo createdItemsProperty;
+        private PropertyInfo gaGoProperty;
         private FieldInfo[] goFields = new FieldInfo[0];
+
+        // GrabAnything's created-items list (duplicates and primitives), watched for new clones made here.
+        private bool createdSeeded;
+        private readonly HashSet<int> seenCreated = new HashSet<int>();
 
         // Session & world state.
         private TallyReplication current;
@@ -76,6 +85,9 @@ namespace SummerSync.Unity.Objects
         private readonly Dictionary<ulong, GrabState> pendingRemotes = new Dictionary<ulong, GrabState>();
         private bool pendingRetryAllowed;
         private double nextPendingRetry;
+
+        /// <summary>Set by the driver after both presenters exist: sends duplicate spawns to the other players.</summary>
+        internal ModSpawnSync Spawns { get; set; }
 
         public GrabAnythingSync(Logger log, NetworkManager manager, VehiclePresenter vehicles, ObjectPresenter objects)
         {
@@ -124,6 +136,7 @@ namespace SummerSync.Unity.Objects
             if (grabMod != null)
             {
                 UpdateLocalGrab(now, connected);
+                WatchCreatedItems(connected);
             }
             else
             {
@@ -163,6 +176,8 @@ namespace SummerSync.Unity.Objects
             remoteObjects.Clear();
             pendingRemotes.Clear();
             pendingRetryAllowed = false;
+            createdSeeded = false;
+            seenCreated.Clear();
         }
 
         private void FindGrabAnythingMod()
@@ -226,10 +241,178 @@ namespace SummerSync.Unity.Objects
                 {
                     gos.Add(field);
                 }
+                else if (field.FieldType.Name == "CreateItem" && createItemField == null)
+                {
+                    createItemField = field;
+                    createdItemsProperty = field.FieldType.GetProperty("CreatedItems", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                }
             }
 
             goFields = gos.ToArray();
             lastFieldValues = new GameObject[goFields.Length];
+        }
+
+        // GrabAnything adds every clone it makes (and every primitive it creates) to CreateItem.CreatedItems. Watch
+        // that list for newly made clones and tell the other players which scene template to instantiate.
+        private void WatchCreatedItems(bool connected)
+        {
+            if (createItemField == null || createdItemsProperty == null)
+            {
+                return;
+            }
+
+            object createItem = createItemField.GetValue(grabMod);
+            if (createItem == null)
+            {
+                return;
+            }
+
+            IList items = createdItemsProperty.GetValue(createItem, null) as IList;
+            if (items == null)
+            {
+                return;
+            }
+
+            if (!createdSeeded)
+            {
+                createdSeeded = true;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    GameObject existing = CreatedGo(items[i]);
+                    if (existing != null)
+                    {
+                        seenCreated.Add(existing.GetInstanceID());
+                    }
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                object entry = items[i];
+                GameObject clone = CreatedGo(entry);
+                if (clone == null)
+                {
+                    continue;
+                }
+
+                int id = clone.GetInstanceID();
+                if (!seenCreated.Add(id))
+                {
+                    continue;
+                }
+
+                if (!connected || clone.name.IndexOf("(Clone)", StringComparison.Ordinal) < 0)
+                {
+                    continue;
+                }
+
+                GameObject source = FindDuplicateSource(clone);
+                if (source == null)
+                {
+                    continue;
+                }
+
+                ulong templateHash = EnsureHash(source.transform, null);
+                if (templateHash == 0UL)
+                {
+                    continue;
+                }
+
+                if (Spawns != null)
+                {
+                    Spawns.SendLocal(templateHash, clone.transform.position, clone.transform.rotation, ModSpawnKind.GrabAnythingDuplicate, clone);
+                }
+                else
+                {
+                    RegisterSpawnedTemplate(clone, templateHash);
+                }
+            }
+        }
+
+        private GameObject CreatedGo(object entry)
+        {
+            if (entry == null)
+            {
+                return null;
+            }
+
+            if (gaGoProperty == null || gaGoProperty.DeclaringType != entry.GetType())
+            {
+                gaGoProperty = entry.GetType().GetProperty("Go", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            }
+
+            return gaGoProperty == null ? null : gaGoProperty.GetValue(entry, null) as GameObject;
+        }
+
+        private GameObject FindDuplicateSource(GameObject clone)
+        {
+            if (clone == null || player == null)
+            {
+                return null;
+            }
+
+            string cloneBase = StripClone(clone.name);
+            Vector3 at = clone.transform.position;
+            GameObject best = null;
+            float bestDistance = float.MaxValue;
+            for (int i = 0; i < goFields.Length; i++)
+            {
+                GameObject candidate = goFields[i].GetValue(grabMod) as GameObject;
+                if (candidate == null || candidate == clone || candidate == player.gameObject || IsPlayerRigPart(candidate))
+                {
+                    continue;
+                }
+
+                if (StripClone(candidate.name) != cloneBase)
+                {
+                    continue;
+                }
+
+                float distance = (candidate.transform.position - at).sqrMagnitude;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = candidate;
+                }
+            }
+
+            return best;
+        }
+
+        private static string StripClone(string name)
+        {
+            if (name == null)
+            {
+                return string.Empty;
+            }
+
+            const string suffix = "(Clone)";
+            while (name.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                name = name.Substring(0, name.Length - suffix.Length);
+            }
+
+            return name;
+        }
+
+        internal ulong HashTemplate(Transform template)
+        {
+            return template == null ? 0UL : EnsureHash(template, null);
+        }
+
+        internal Transform ResolveTemplate(ulong hash)
+        {
+            return ResolveByHash(hash);
+        }
+
+        internal void RegisterSpawnedTemplate(GameObject clone, ulong templateHash)
+        {
+            if (clone != null && templateHash != 0UL)
+            {
+                knownHashes[clone.GetInstanceID()] = templateHash;
+            }
         }
 
         private static bool IsPlayerRigPart(GameObject go)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using MSCLoader;
+using SummerSync.Core.Logging;
 using SummerSync.Core.Net;
 using SummerSync.Core.Players;
 using SummerSync.Core.World;
@@ -18,15 +19,16 @@ namespace SummerSync.Unity.World
         private const string RobKey = "request/rob";
         private const string ShopKey = "host/till/0";
         private const string PubKey = "host/till/1";
-        private const string MafiaKey = "host/mafia";
+        private const string MafiaKey = MafiaWire.Key;
         private const double HoldSeconds = 2;
-        private const double MafiaDuration = 3;
+        private const KeyCode RobberyKey = KeyCode.Z;
         private const float PromptRangeSquared = 2.3f * 2.3f;
-        private const float EncounterRangeSquared = 42f * 42f;
-        private const float EffectsRangeSquared = 50f * 50f;
+        private const float EncounterRangeSquared = MafiaDriveBy.EncounterRange * MafiaDriveBy.EncounterRange;
+        private const float EffectsRangeSquared = MafiaDriveBy.EffectsRange * MafiaDriveBy.EffectsRange;
 
         private static SessionEvents active;
         private static SettingsText status;
+        private static string testStatus = "Drive-by test: not run";
 
         private readonly NetworkManager manager;
         private readonly PlayerPresenter players;
@@ -52,13 +54,21 @@ namespace SummerSync.Unity.World
         private double heldAt;
         private string robberyNotice;
         private double noticeUntil;
+        private readonly MafiaCarSpawner mafiaCars = new MafiaCarSpawner();
         private double nextMafiaScan;
         private int lastMafiaStart = -1;
         private int mafiaCar = -1;
+        private bool mafiaSpawned;
         private byte mafiaTarget;
         private double mafiaStart;
         private int pulses;
         private bool mafiaNearby;
+        private bool testQueued;
+
+        private bool MafiaActive
+        {
+            get { return mafiaSpawned || mafiaCar >= 0; }
+        }
 
         internal SessionEvents(NetworkManager manager, PlayerPresenter players, TrafficSync traffic, StoreSync store, PubSync pub, MoneySync money, RoamingNpcSync npcs, DeathSync deaths)
         {
@@ -99,6 +109,31 @@ namespace SummerSync.Unity.World
             }
         }
 
+        internal static void TestMafia()
+        {
+            SessionEvents events = active;
+            if (events == null || !events.IsHost())
+            {
+                SetTestStatus("Drive-by test: host session required");
+                return;
+            }
+
+            if (events.local == null)
+            {
+                SetTestStatus("Drive-by test: enter the world first");
+                return;
+            }
+
+            events.testQueued = true;
+            SetTestStatus("Drive-by test: spawning a car on the road");
+        }
+
+        private static void SetTestStatus(string message)
+        {
+            testStatus = message;
+            RefreshStatus();
+        }
+
         internal void LateUpdate(Transform player, bool blocked)
         {
             NetSession next = manager.Session;
@@ -117,8 +152,9 @@ namespace SummerSync.Unity.World
             {
                 nearTill = -1;
                 heldTill = -1;
-                releaseRequired = Input.GetKey(KeyCode.F6);
+                releaseRequired = Input.GetKey(RobberyKey);
                 requests.Clear();
+                if (MafiaActive) ClearMafia();
             }
             if (local == null || !IsBound() || !session.IsClockSynced) return;
             double now = session.SessionTime;
@@ -132,6 +168,7 @@ namespace SummerSync.Unity.World
             }
 
             UpdateTill(now);
+            if (IsHost() && testQueued) RunMafiaTest(now);
             if (IsHost()) FindMafia(now);
             UpdateMafia(now);
         }
@@ -158,9 +195,10 @@ namespace SummerSync.Unity.World
             requests.Clear();
             nearTill = -1;
             heldTill = -1;
-            releaseRequired = Input.GetKey(KeyCode.F6);
+            releaseRequired = Input.GetKey(RobberyKey);
             robberyNotice = null;
             lastMafiaStart = -1;
+            testQueued = false;
             ClearMafia();
             tallies = nextTallies;
             session = nextTallies != null ? next : null;
@@ -206,7 +244,8 @@ namespace SummerSync.Unity.World
             status.SetValue(role + " | Mafia drive-bys: " + RuleText(SessionRules.Mafia)
                 + " | Robberies: " + RuleText(SessionRules.Robberies)
                 + "\nExtra pedestrians: " + RuleText(SessionRules.Roamers)
-                + " | Run-over deaths: " + RuleText(SessionRules.RunOvers));
+                + " | Run-over deaths: " + RuleText(SessionRules.RunOvers)
+                + "\n" + testStatus);
         }
 
         private static string RuleText(SessionRules flag)
@@ -228,7 +267,7 @@ namespace SummerSync.Unity.World
                 requests.Clear();
                 nearTill = -1;
                 heldTill = -1;
-                releaseRequired = Input.GetKey(KeyCode.F6);
+                releaseRequired = Input.GetKey(RobberyKey);
                 robberyNotice = null;
             }
 
@@ -287,7 +326,7 @@ namespace SummerSync.Unity.World
 
         private void UpdateTill(double now)
         {
-            bool pressed = Input.GetKey(KeyCode.F6);
+            bool pressed = Input.GetKey(RobberyKey);
             if (!pressed)
             {
                 heldTill = -1;
@@ -372,96 +411,233 @@ namespace SummerSync.Unity.World
                 && players.TryGetAvatar(remote.Id, out avatar) && avatar != null && avatar.IsShown ? avatar.RootTransform : null;
         }
 
+        private void RunMafiaTest(double now)
+        {
+            testQueued = false;
+            if ((rules & SessionRules.Mafia) == 0)
+            {
+                SetTestStatus("Drive-by test: mafia drive-bys are off");
+                return;
+            }
+
+            if (MafiaActive)
+            {
+                SetTestStatus("Drive-by test: one is already active");
+                return;
+            }
+
+            Transform self = PlayerBody(session.LocalPlayerId);
+            if (self == null)
+            {
+                SetTestStatus("Drive-by test: player unavailable");
+                return;
+            }
+
+            List<Vector3> crowded = PlayerPositions();
+            MafiaSpawnPlan plan;
+            if (!mafiaCars.TryPrepareRouteStart(self, -1, Random.value, now, session.LocalPlayerId, crowded, out plan))
+            {
+                SetTestStatus("Drive-by test: no road or highway nearby");
+                return;
+            }
+
+            AnnounceSpawn("test", plan);
+            StartMafia(now, plan.Payload);
+            SetTestStatus(mafiaCars.CarVisible
+                ? "Drive-by test: car spawned " + Mathf.RoundToInt(plan.Distance) + "m away on " + plan.Label
+                : "Drive-by test: started, no car model");
+        }
+
         private void FindMafia(double now)
         {
-            if ((rules & SessionRules.Mafia) == 0 || mafiaCar >= 0 || now < nextMafiaScan) return;
-            nextMafiaScan = now + 0.5;
+            if ((rules & SessionRules.Mafia) == 0 || MafiaActive || now < nextMafiaScan) return;
+            nextMafiaScan = now + MafiaDriveBy.ScanInterval;
+
+            // Only players on or near a road or the highway take part: no drive-by is started off-road.
+            var bodies = new List<Transform>();
+            var ids = new List<byte>();
+            CollectPlayers(bodies, ids);
+            var roadBodies = new List<Transform>();
+            var roadIds = new List<byte>();
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                if (!mafiaCars.IsNearRoad(bodies[i])) continue;
+                roadBodies.Add(bodies[i]);
+                roadIds.Add(ids[i]);
+            }
+
+            if (roadBodies.Count == 0) return;
             int bestCar = -1;
-            byte target = session.LocalPlayerId;
+            byte target = 0;
             float nearest = EncounterRangeSquared;
-            Transform self = PlayerBody(session.LocalPlayerId);
-            IList<RemotePlayer> remotes = manager.Players == null ? null : manager.Players.Remotes;
             for (int i = 0; i < traffic.CarCount; i++)
             {
                 if (!traffic.IsMoving(i)) continue;
                 Vector3 at = traffic.PassingCar(i).position;
-                float ownDistance = self == null ? float.PositiveInfinity : (at - self.position).sqrMagnitude;
-                if (ownDistance <= nearest)
+                for (int p = 0; p < roadBodies.Count; p++)
                 {
-                    nearest = ownDistance;
-                    bestCar = i;
-                    target = session.LocalPlayerId;
-                }
-
-                for (int p = 0; remotes != null && p < remotes.Count; p++)
-                {
-                    RemotePlayer remote = remotes[p];
-                    Transform body = RemoteBody(remote);
-                    if (body == null) continue;
-                    float distance = (at - body.position).sqrMagnitude;
+                    float distance = (at - roadBodies[p].position).sqrMagnitude;
                     if (distance > nearest) continue;
                     nearest = distance;
                     bestCar = i;
-                    target = remote.Id;
+                    target = roadIds[p];
                 }
             }
 
-            if (bestCar < 0 || Random.Range(0, 6) != 0) return;
-            int[] values = { bestCar, target, (int)(now * 1000) };
-            nextMafiaScan = now + MafiaDuration + Random.Range(90f, 210f);
+            if (Random.Range(0, 6) != 0) return;
+
+            // Live traffic has its turn when there is some; otherwise, and half the time even then, a mafia
+            // car is spawned on a road near a player, or randomly on the highway.
+            if (bestCar >= 0 && Random.Range(0, 2) != 0)
+            {
+                StartMafia(now, MafiaWire.PackTraffic(bestCar, target, now));
+                return;
+            }
+
+            int chosen = Random.Range(0, roadBodies.Count);
+            Transform chosenBody = roadBodies[chosen];
+            byte chosenId = roadIds[chosen];
+            var crowded = new List<Vector3>(bodies.Count);
+            for (int i = 0; i < bodies.Count; i++) crowded.Add(bodies[i].position);
+            float roll = Random.value;
+            MafiaSpawnPlan plan;
+            bool highwayFirst = Random.Range(0, 2) == 0;
+            if (highwayFirst && mafiaCars.TryPrepareRouteStart(chosenBody, MafiaDriveBy.HighwayRouteId, roll, now, chosenId, crowded, out plan))
+            {
+                AnnounceSpawn("highway", plan);
+                StartMafia(now, plan.Payload);
+                return;
+            }
+
+            if (mafiaCars.TryPrepareRouteStart(chosenBody, -1, roll, now, chosenId, crowded, out plan))
+            {
+                AnnounceSpawn("near player", plan);
+                StartMafia(now, plan.Payload);
+                return;
+            }
+
+            if (bestCar >= 0) StartMafia(now, MafiaWire.PackTraffic(bestCar, target, now));
+        }
+
+        private List<Vector3> PlayerPositions()
+        {
+            var bodies = new List<Transform>();
+            var ids = new List<byte>();
+            CollectPlayers(bodies, ids);
+            var positions = new List<Vector3>(bodies.Count);
+            for (int i = 0; i < bodies.Count; i++) positions.Add(bodies[i].position);
+            return positions;
+        }
+
+        private void CollectPlayers(List<Transform> bodies, List<byte> ids)
+        {
+            Transform self = PlayerBody(session.LocalPlayerId);
+            if (self != null)
+            {
+                bodies.Add(self);
+                ids.Add(session.LocalPlayerId);
+            }
+
+            IList<RemotePlayer> remotes = manager.Players == null ? null : manager.Players.Remotes;
+            for (int p = 0; remotes != null && p < remotes.Count; p++)
+            {
+                Transform body = RemoteBody(remotes[p]);
+                if (body == null) continue;
+                bodies.Add(body);
+                ids.Add(remotes[p].Id);
+            }
+        }
+
+        private static void AnnounceSpawn(string reason, MafiaSpawnPlan plan)
+        {
+            ModRuntime.Log.Info(LogCategory.Vehicle, "Mafia drive-by (" + reason + "): spawned a car on " + plan.Label + ", "
+                + Mathf.RoundToInt(plan.Distance) + " m from the target player.");
+        }
+
+        private void StartMafia(double now, int[] values)
+        {
+            nextMafiaScan = MafiaDriveBy.NextScan(now, Random.value);
             ApplyMafia(values, false);
             tallies.Set(MafiaKey, values);
         }
 
         private void ApplyMafia(int[] values, bool catchingUp)
         {
-            if (values.Length != 3) return;
-            if (values[0] == -1)
+            MafiaStart start;
+            if (!MafiaWire.TryUnpack(values, out start)) return;
+            if (start.Kind == MafiaWire.KindClear)
             {
                 ClearMafia();
                 return;
             }
-            if (values[0] < 0 || values[1] < byte.MinValue || values[1] > byte.MaxValue || values[2] <= lastMafiaStart) return;
-            lastMafiaStart = values[2];
+
+            if (start.StartMs <= lastMafiaStart) return;
+            lastMafiaStart = start.StartMs;
             if (catchingUp || (rules & SessionRules.Mafia) == 0 || !session.IsClockSynced) return;
 
-            double start = values[2] / 1000.0;
-            double age = session.SessionTime - start;
-            if (age < -1 || age > 1) return;
-            mafiaCar = values[0];
-            mafiaTarget = (byte)values[1];
-            mafiaStart = start;
+            double age = session.SessionTime - start.StartSeconds;
+            double maxAge = start.Kind == MafiaWire.KindTraffic ? 1.0 : MafiaDriveBy.Duration;
+            if (age < -1 || age > maxAge) return;
+
+            ClearMafia();
+            if (start.Kind == MafiaWire.KindTraffic)
+            {
+                mafiaCar = start.TrafficCar;
+            }
+            else
+            {
+                mafiaSpawned = true;
+                mafiaCars.Begin(start);
+            }
+
+            mafiaTarget = (byte)start.Target;
+            mafiaStart = start.StartSeconds;
             pulses = 0;
         }
 
         private void UpdateMafia(double now)
         {
             mafiaNearby = false;
-            if (mafiaCar < 0 || now < mafiaStart) return;
+            if (!MafiaActive || now < mafiaStart) return;
+            if (mafiaSpawned) mafiaCars.Update(now);
             double age = now - mafiaStart;
-            if (age >= MafiaDuration)
+            if (MafiaDriveBy.IsOver(age))
             {
                 ClearMafia();
                 return;
             }
 
-            Transform car = traffic.PassingCar(mafiaCar);
+            Vector3 carPosition = Vector3.zero;
+            bool hasCar;
+            if (mafiaSpawned)
+            {
+                hasCar = mafiaCars.TryGetPosition(now, out carPosition);
+            }
+            else
+            {
+                Transform car = traffic.PassingCar(mafiaCar);
+                hasCar = car != null;
+                if (hasCar) carPosition = car.position;
+            }
+
             Transform target = PlayerBody(mafiaTarget);
-            mafiaNearby = car != null && target != null && (car.position - local.position).sqrMagnitude <= EffectsRangeSquared
-                && (car.position - target.position).sqrMagnitude <= EffectsRangeSquared;
-            int due = Math.Min(4, 1 + (int)Math.Floor((age - 0.25) / 0.7));
+            mafiaNearby = hasCar && target != null && (carPosition - local.position).sqrMagnitude <= EffectsRangeSquared
+                && (carPosition - target.position).sqrMagnitude <= EffectsRangeSquared;
+            int due = MafiaDriveBy.PulsesDue(age);
             if (due <= pulses) return;
             pulses = due;
-            if (mafiaNearby && age - (0.25 + (due - 1) * 0.7) <= 0.35)
+            if (mafiaNearby && age - MafiaDriveBy.PulseBoundary(due) <= MafiaDriveBy.PulseWindow)
             {
-                npcs.ShowDriveBy(car.position + Vector3.up * 1.2f, target.position + Vector3.up, mafiaTarget == session.LocalPlayerId);
+                npcs.ShowDriveBy(carPosition + Vector3.up * 1.2f, target.position + Vector3.up, mafiaTarget == session.LocalPlayerId);
             }
         }
 
         private void ClearMafia()
         {
             mafiaCar = -1;
+            mafiaSpawned = false;
             mafiaNearby = false;
+            mafiaCars.Clear();
         }
 
         internal void OnGUI()
@@ -478,17 +654,17 @@ namespace SummerSync.Unity.World
             else if (heldTill >= 0)
             {
                 int percent = Mathf.Clamp((int)((now - heldAt) * 100 / HoldSeconds), 0, 100);
-                DrawBox(Screen.height * 0.68f, "Hold F6 to rob till  |  " + percent + "%", 28f);
+                DrawBox(Screen.height * 0.68f, "Hold Z to rob till  |  " + percent + "%", 28f);
             }
             else if (releaseRequired)
             {
-                DrawBox(Screen.height * 0.68f, "Release F6 to try again", 28f);
+                DrawBox(Screen.height * 0.68f, "Release Z to try again", 28f);
             }
             else
             {
                 DrawBox(Screen.height * 0.68f, nearTill == 0
-                    ? "Hold F6 to rob till  |  Load the counter first for free goods"
-                    : "Hold F6 to rob pub till", 28f);
+                    ? "Hold Z to rob till  |  Load the counter first for free goods"
+                    : "Hold Z to rob pub till", 28f);
             }
         }
 

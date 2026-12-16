@@ -130,6 +130,7 @@ namespace SummerSync.Unity
             Settings.AddHeader("Host settings", false, true);
             SessionEvents.Bind(Settings.AddText("Only the host can change these rules.", true));
             Settings.AddButton("Toggle mafia drive-bys", () => SessionEvents.Toggle(SessionRules.Mafia), true);
+            Settings.AddButton("Test mafia drive-by", SessionEvents.TestMafia, true);
             Settings.AddButton("Toggle shop and pub robberies", () => SessionEvents.Toggle(SessionRules.Robberies), true);
             Settings.AddButton("Toggle extra pedestrians", () => SessionEvents.Toggle(SessionRules.Roamers), true);
             Settings.AddButton("Toggle run-over deaths", () => SessionEvents.Toggle(SessionRules.RunOvers), true);

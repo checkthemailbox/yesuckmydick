@@ -12,6 +12,7 @@ using SummerSync.Core.Players;
 using SummerSync.Core.Vehicles;
 using SummerSync.Core.World;
 using UnityEngine;
+using CheatBoxCompat = SummerSync.Unity.World.CheatBoxCompat;
 
 namespace SummerSync.Unity.Vehicles
 {
@@ -148,6 +149,7 @@ namespace SummerSync.Unity.Vehicles
         private bool searched;
         private Tracked driven;
         private Tracked ridden;
+        private bool noclip;
 
         // What the local player hung from when last looked at, and whether that is a bed's pivot (LyingInBed).
         private const string BedPivotName = "AnimPivot";
@@ -329,6 +331,7 @@ namespace SummerSync.Unity.Vehicles
             }
 
             driven = null;
+            noclip = CheatBoxCompat.NoclipActive();
             Tracked carried = null;
             Tracked touched = null;
             bool inBed = LyingInBed();
@@ -346,7 +349,7 @@ namespace SummerSync.Unity.Vehicles
 
                 // At the wheel the game hangs the player from the driver's head, inside the vehicle. A passenger hangs from
                 // the mod's seat, and one who lies down to sleep on a seat from the bed's pivot: neither drives.
-                if (!localDead && player.parent != null && player.parent != seatLean && !inBed && player.IsChildOf(vehicle.Root))
+                if (!localDead && !noclip && player.parent != null && player.parent != seatLean && !inBed && player.IsChildOf(vehicle.Root))
                 {
                     driven = vehicle;
                 }
@@ -467,7 +470,7 @@ namespace SummerSync.Unity.Vehicles
         private void CheckPedestrian(Tracked car)
         {
             if (!World.SessionEvents.Enabled(SessionRules.RunOvers)) return;
-            if (struckPlayer != null || player == null || player.parent != null || driven != null || seatedIn != null
+                            if (struckPlayer != null || player == null || noclip || player.parent != null || driven != null || seatedIn != null
                 || ridden != null || stayedIn != null || car.JoltedNow || !car.Shared.Held || !car.Shared.HasId
                 || car.Shared.Role != BodyRole.Follow || manager.Players == null) return;
             Vector3 travel = car.LastTravel;
@@ -1071,7 +1074,7 @@ namespace SummerSync.Unity.Vehicles
                 }
             }
 
-            if (ridden == null || ridden.Body == null || player == null)
+            if (ridden == null || ridden.Body == null || player == null || noclip || CheatBoxCompat.NoclipActive())
             {
                 return;
             }
@@ -1108,6 +1111,11 @@ namespace SummerSync.Unity.Vehicles
         /// </summary>
         public void Localise(ref PlayerPose pose)
         {
+            if (noclip)
+            {
+                return;
+            }
+
             Tracked vehicle = null;
             bool driving = false;
             if (driven != null && driven.Body != null && driven.Shared.HasId && driven.Shared.Role == BodyRole.Simulate)
@@ -1475,6 +1483,17 @@ namespace SummerSync.Unity.Vehicles
         // Gets the local player on a vehicle they have walked into, and off one they have walked out of.
         private void UpdateRiding()
         {
+            if (noclip)
+            {
+                if (ridden != null)
+                {
+                    StopRiding(false, "noclip was turned on");
+                }
+
+                stayedIn = null;
+                return;
+            }
+
             // Dead, the player is nobody aboard: what is left of them stays where they died, out of everything's way.
             if (localDead)
             {

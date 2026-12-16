@@ -39,6 +39,8 @@ namespace SummerSync.Unity
         private ObjectPresenter objects;
         private GrabAnythingSync grabAnything;
         private bool grabAnythingFailed;
+        private ModSpawnSync modSpawns;
+        private bool modSpawnsFailed;
         private PerPlayerThings perPlayer;
         private FrameMeter frameMeter;
         private bool perPlayerFailed;
@@ -1120,6 +1122,8 @@ namespace SummerSync.Unity
             MenuClicks.Forget();
             objects = new ObjectPresenter(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
             grabAnything = new GrabAnythingSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles, objects);
+            modSpawns = new ModSpawnSync(ModRuntime.Log, ModRuntime.Network.Manager, objects, grabAnything);
+            grabAnything.Spawns = modSpawns;
             perPlayer = new PerPlayerThings(ModRuntime.Log, ModRuntime.Network.Manager);
             objects.HelmetHeads = players.TryHelmetPlace;
             doors = new DoorSync(ModRuntime.Log, ModRuntime.Network.Manager, vehicles);
@@ -1332,11 +1336,7 @@ namespace SummerSync.Unity
                 try
                 {
                     Transform local = playersFailed ? null : players.LocalPlayer;
-                    bool inWorld = local != null && !HostWorld.InMenu;
-                    bool robbing = inWorld && !Cursor.visible && Time.timeScale > 0f && !sessionEventsFailed
-                        && (ModRuntime.ReportKey == null || ModRuntime.ReportKey.GetKeyValue == KeyCode.F6)
-                        && Input.GetKeyDown(KeyCode.F6) && sessionEvents.CanStartRobbery(local);
-                    report.Update(ModRuntime.Network.Now, local, inWorld, windowOpen || (!chatFailed && chat.IsOpen) || robbing);
+                    report.Update(ModRuntime.Network.Now, local, local != null && !HostWorld.InMenu, windowOpen || (!chatFailed && chat.IsOpen));
                 }
                 catch (Exception exception)
                 {
@@ -1713,6 +1713,20 @@ namespace SummerSync.Unity
             // Each of these stands or falls by itself: a door that cannot be found must not stop a crate from
             // being carried, nor either of them the players from seeing each other.
             Transform localPlayer = players.LocalPlayer;
+
+            if (!modSpawnsFailed && !vehiclesFailed && !objectsFailed && modSpawns != null)
+            {
+                try
+                {
+                    modSpawns.LateUpdate(ModRuntime.Network.Now, localPlayer);
+                }
+                catch (Exception exception)
+                {
+                    modSpawnsFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Authority, "BetterCheatBox and GrabAnything spawn sync failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("modSpawns.LateUpdate");
 
             if (!weaponsFailed && weapons != null)
             {

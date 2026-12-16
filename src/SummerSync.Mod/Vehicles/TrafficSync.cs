@@ -49,7 +49,7 @@ namespace SummerSync.Unity.Vehicles
 
         // The state machines that drive a car, switched off where it is only shown. The others (its lights, its
         // details near the player, its sound, its people) go on as the game has them.
-        private static readonly string[] Driving =
+        internal static readonly string[] DrivingMachines =
         {
             "Steering", "Throttle", "Shifting", "ThrottleDrag", "Staging", "Direction", "Raycast", "Passing", "Navigation",
             "PassCheck", "Brakezones", "Lift", "Crash", "Speed", "Detach", "PlayerTrigger", "HelmetSim", "Achi",
@@ -336,7 +336,7 @@ namespace SummerSync.Unity.Vehicles
                 return;
             }
 
-            cars.Add(new FollowedCar(root, body, Driving));
+            cars.Add(new FollowedCar(root, body, DrivingMachines));
         }
 
         private static uint Hash(uint hash, string text)

@@ -258,6 +258,17 @@ namespace SummerSync.Unity.Vehicles
         // Once per frame, before the ride: gets the player into a seat they ask for and out of it.
         private void UpdateSeat()
         {
+            if (noclip)
+            {
+                if (seatedIn != null)
+                {
+                    LeaveSeat(true, "noclip was turned on");
+                }
+
+                StopOffering();
+                return;
+            }
+
             if (seatedIn != null)
             {
                 KeepSeated();
