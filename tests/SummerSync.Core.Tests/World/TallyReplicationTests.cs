@@ -234,6 +234,41 @@ public class TallyReplicationTests
     }
 
     [Fact]
+    public void Guests_cannot_set_or_change_host_rules()
+    {
+        const string key = "host/rules";
+        var net = new SessionNet();
+        var host = new Shop(net.Host);
+        var first = new Shop(net.AddClient("First"));
+        net.Run(1);
+        host.Tallies.Set(key, new[] { 15, 0 });
+        net.Run(0.5);
+        long heard = host.Tallies.Heard;
+
+        first.Tallies.Set(key, new[] { 1, 0 });
+        first.Tallies.Tell(key, new[] { 15, 0 }, new[] { 2, 0 });
+        net.Run(0.5);
+        Assert.Equal(heard, host.Tallies.Heard);
+        Assert.Empty(host.Heard);
+        Assert.Equal(new[] { 15, 0 }, first.Get(key));
+
+        var second = new Shop(net.AddClient("Second"));
+        net.Run(1);
+        first.Tallies.RequestAll();
+        second.Tallies.RequestAll();
+        net.Run(0.5);
+        Assert.Equal(new[] { 15, 0 }, first.Get(key));
+        Assert.Equal(new[] { 15, 0 }, second.Get(key));
+        Assert.Contains((key, true), first.Heard);
+        Assert.Contains((key, true), second.Heard);
+
+        host.Tallies.Set(key, new[] { 0, 0 });
+        net.Run(0.5);
+        Assert.Equal(new[] { 0, 0 }, first.Get(key));
+        Assert.Equal(new[] { 0, 0 }, second.Get(key));
+    }
+
+    [Fact]
     public void Only_the_host_says_what_a_tally_is()
     {
         var net = new SessionNet(new NetworkConditions());

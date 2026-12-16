@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using HutongGames.PlayMaker;
 using SummerSync.Core.Logging;
+using SummerSync.Core.Objects;
 using SummerSync.Core.Players;
 using SummerSync.Core.Vehicles;
 using UnityEngine;
@@ -92,6 +93,29 @@ namespace SummerSync.Unity.Vehicles
             place = aboard.Root.InverseTransformPoint(player.position);
         }
 
+        internal bool TryRespawnBeside(ushort id, Transform remembered, Transform local, out Vector3 place, out float facing)
+        {
+            place = Vector3.zero;
+            facing = 0f;
+            Tracked vehicle = Find(id);
+            if (vehicle == null || remembered == null || vehicle.Root != remembered || vehicle.Body == null
+                || !remembered.gameObject.activeInHierarchy || local == null)
+            {
+                return false;
+            }
+
+            if (vehicle.Shared.Role == BodyRole.Follow
+                ? !vehicle.Placed || !vehicle.Shared.AtRest
+                : vehicle.Shared.Role != BodyRole.Simulate
+                    || vehicle.Body.velocity.sqrMagnitude > 0.25f || vehicle.Body.angularVelocity.sqrMagnitude > 0.25f)
+            {
+                return false;
+            }
+
+            CharacterController controller = local.GetComponent<CharacterController>();
+            return controller != null && vehicle.FindRespawnSpot(controller, out place, out facing);
+        }
+
         /// <summary>
         /// After a death that the player comes back from in place (a session without permanent death): out of the passenger
         /// seat or the wheel they died in, and every vehicle's driver's head and dead body as they were if the game broke
@@ -154,6 +178,75 @@ namespace SummerSync.Unity.Vehicles
         {
             diedDriving = driven;
             localDead = true;
+        }
+
+        private sealed partial class Tracked
+        {
+            public bool FindRespawnSpot(CharacterController controller, out Vector3 place, out float facing)
+            {
+                place = Vector3.zero;
+                facing = 0f;
+                float radius = controller.radius + 0.05f;
+                float halfHeight = Mathf.Max(radius, controller.height * 0.5f);
+                for (int side = 0; side < 4; side++)
+                {
+                    Vector3 edge = shell.center;
+                    if (side == 0) edge.x = shell.max.x;
+                    else if (side == 1) edge.x = shell.min.x;
+                    else if (side == 2) edge.z = shell.min.z;
+                    else edge.z = shell.max.z;
+
+                    Vector3 at = Root.TransformPoint(edge);
+                    Vector3 outward = at - Root.TransformPoint(shell.center);
+                    outward.y = 0f;
+                    at += outward.normalized * (radius + 0.9f);
+                    RaycastHit ground = default(RaycastHit);
+                    float nearest = float.PositiveInfinity;
+                    foreach (RaycastHit hit in Physics.RaycastAll(at + Vector3.up * 2f, Vector3.down, 5f))
+                    {
+                        if (hit.collider == null || hit.collider.isTrigger || hit.transform.IsChildOf(controller.transform)
+                            || hit.distance >= nearest) continue;
+                        ground = hit;
+                        nearest = hit.distance;
+                    }
+                    if (ground.collider == null || ground.normal.y < 0.65f || ground.rigidbody != null
+                        || ground.transform.IsChildOf(Root) || ground.point.y < -1.1f)
+                    {
+                        continue;
+                    }
+
+                    Vector3 feet = ground.point + Vector3.up * 0.1f;
+                    if (!RespawnSpaceClear(controller.transform, feet, halfHeight, radius))
+                    {
+                        continue;
+                    }
+
+                    facing = Mathf.Atan2(-outward.x, -outward.z) * Mathf.Rad2Deg;
+                    place = feet + Vector3.up * halfHeight - Quaternion.Euler(0f, facing, 0f) * controller.center;
+                    return true;
+                }
+
+                return false;
+            }
+
+            private static bool RespawnSpaceClear(Transform player, Vector3 feet, float halfHeight, float radius)
+            {
+                // This Unity build cannot exclude triggers from capsule queries.
+                float span = 2f * (halfHeight - radius);
+                int steps = Mathf.Max(1, Mathf.CeilToInt(span / radius));
+                float spacing = span / steps;
+                float coverage = Mathf.Sqrt(radius * radius + 0.25f * spacing * spacing);
+                for (int step = 0; step <= steps; step++)
+                {
+                    Vector3 center = feet + Vector3.up * (radius + step * spacing);
+                    foreach (Collider obstacle in Physics.OverlapSphere(center, coverage))
+                    {
+                        if (obstacle != null && !obstacle.isTrigger && !obstacle.transform.IsChildOf(player)) return false;
+                    }
+                }
+
+                return true;
+            }
         }
 
         /// <summary>Whether the local player sits in a passenger seat.</summary>

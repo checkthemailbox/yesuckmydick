@@ -86,6 +86,20 @@ namespace SummerSync.Unity.Vehicles
             this.manager = manager;
         }
 
+        internal int CarCount { get { return found ? cars.Count : 0; } }
+
+        internal Transform PassingCar(int index)
+        {
+            if (index < 0 || index >= CarCount) return null;
+            FollowedCar car = cars[index];
+            return car.Body != null && car.Controller != null && car.Root.gameObject.activeInHierarchy ? car.Root : null;
+        }
+
+        internal bool IsMoving(int index)
+        {
+            return PassingCar(index) != null && cars[index].Body.velocity.sqrMagnitude > 25f;
+        }
+
         /// <summary>
         /// Once per frame, after the game has moved everything. <paramref name="localPlayer"/> is the player's
         /// root object, or null while there is no game world.

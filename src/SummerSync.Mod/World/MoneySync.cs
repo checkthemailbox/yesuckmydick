@@ -54,6 +54,14 @@ namespace SummerSync.Unity.World
             this.manager = manager;
         }
 
+        internal bool Credit(float amount)
+        {
+            if (!ready || money == null || current == null || current != manager.Wallet || manager.Mode != NetworkMode.Host
+                || !current.Shared || !(amount > 0f && amount <= 2000f)) return false;
+            money.Value += amount;
+            return true;
+        }
+
         /// <summary>
         /// Once per frame, after the game has moved everything. <paramref name="localPlayer"/> is the player's
         /// root object, or null while there is no game world.

@@ -180,6 +180,7 @@ namespace SummerSync.Unity.Objects
         private readonly VehiclePresenter vehicles;
         private readonly List<Tracked> tracked = new List<Tracked>();
         private readonly Dictionary<int, Tracked> byBody = new Dictionary<int, Tracked>();
+        private readonly HashSet<Transform> jobContainers = new HashSet<Transform>();
 
         // What another player's game made and this one made after it, by name: who made it, and until when that
         // is worth remembering.
@@ -612,6 +613,7 @@ namespace SummerSync.Unity.Objects
         private void Scan()
         {
             Rigidbody[] bodies = Object.FindObjectsOfType<Rigidbody>();
+            FindJobContainers();
             int added = 0;
             int wrongLayer = 0;
             int wrongTag = 0;
@@ -634,7 +636,7 @@ namespace SummerSync.Unity.Objects
                 // In the local player's hand already: on the hand's layer, hanging from the player.
                 GameObject go = body.gameObject;
                 bool inHand = go.layer == HeldLayer && body.transform.IsChildOf(player);
-                bool ofJob = !inHand && InJobContainer(body.transform);
+                bool ofJob = !inHand && jobContainers.Contains(body.transform.parent);
                 // Tags compared, not read: Unity makes a new text for each read, and this goes through every body in the world
                 // every three seconds. A name is read only for a body at the root that is not shared yet (a few).
                 bool tool = !inHand && !ofJob && go.layer == ToolLayer && go.CompareTag(ToolTag);
@@ -834,38 +836,30 @@ namespace SummerSync.Unity.Objects
             return Protocol.HostPlayerId;
         }
 
-        // Whether its parent is one of the jobs' containers. Run only when the scan finds a body it does not know.
-        private static bool InJobContainer(Transform transform)
+        private void FindJobContainers()
         {
-            Transform parent = transform.parent;
-            if (parent == null || parent.parent == null)
+            jobContainers.Clear();
+            foreach (string path in World.JobSync.LooseContainers)
             {
-                return false;
-            }
-
-            string[] containers = World.JobSync.LooseContainers;
-            for (int i = 0; i < containers.Length; i++)
-            {
-                string path = containers[i];
-                if (!path.EndsWith("/" + parent.name, System.StringComparison.Ordinal))
+                GameObject container = GameObject.Find("/" + path);
+                if (container != null)
                 {
+                    jobContainers.Add(container.transform);
                     continue;
                 }
 
-                // The whole path, from the parent up.
-                string built = parent.name;
-                for (Transform up = parent.parent; up != null; up = up.parent)
+                foreach (VehicleDefinition vehicle in VehiclePresenter.Catalog)
                 {
-                    built = up.name + "/" + built;
-                }
+                    string name = vehicle.RootName;
+                    if (name.IndexOf('/') < 0 || path.Length <= name.Length || path[name.Length] != '/'
+                        || !path.StartsWith(name, System.StringComparison.Ordinal)) continue;
 
-                if (built == path)
-                {
-                    return true;
+                    Transform root = VehiclePresenter.FindRoot(name);
+                    Transform at = root == null ? null : root.Find(path.Substring(name.Length + 1));
+                    if (at != null) jobContainers.Add(at);
+                    break;
                 }
             }
-
-            return false;
         }
 
         private static bool IsLoose(Transform transform)

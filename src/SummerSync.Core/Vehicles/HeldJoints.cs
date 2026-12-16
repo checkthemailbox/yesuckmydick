@@ -21,7 +21,7 @@ namespace SummerSync.Core.Vehicles
         /// <summary>How hard a joint holds while held: what the mod writes, never a value of the game's.</summary>
         public const float Held = float.MaxValue;
 
-        private readonly List<int> ids = new List<int>();
+        private readonly Dictionary<int, int> ids = new Dictionary<int, int>();
         private readonly List<float> forces = new List<float>();
         private readonly List<float> torques = new List<float>();
 
@@ -51,7 +51,8 @@ namespace SummerSync.Core.Vehicles
         /// <summary>The place of the joint <paramref name="id"/> among those known, or -1.</summary>
         public int IndexOf(int id)
         {
-            return ids.IndexOf(id);
+            int at;
+            return ids.TryGetValue(id, out at) ? at : -1;
         }
 
         /// <summary>
@@ -61,10 +62,10 @@ namespace SummerSync.Core.Vehicles
         /// </summary>
         public int Read(int id, float force, float torque)
         {
-            int at = ids.IndexOf(id);
+            int at = IndexOf(id);
             if (at < 0)
             {
-                ids.Add(id);
+                ids.Add(id, ids.Count);
                 forces.Add(force);
                 torques.Add(torque);
                 return ids.Count - 1;

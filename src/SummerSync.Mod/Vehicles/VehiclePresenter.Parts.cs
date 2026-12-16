@@ -142,25 +142,35 @@ namespace SummerSync.Unity.Vehicles
             /// </summary>
             private void FindNewJoints()
             {
+                for (int i = partJoints.Count - 1; i >= 0; i--)
+                {
+                    if (partJoints[i] == null) partJoints.RemoveAt(i);
+                }
+                for (int i = followedHinges.Count - 1; i >= 0; i--)
+                {
+                    if (followedHinges[i].Hinge == null || followedHinges[i].Part == null) followedHinges.RemoveAt(i);
+                }
                 for (int i = 0; i < parts.Length && i < partOwnJoints.Length; i++)
                 {
                     Rigidbody part = parts[i];
 
                     // Unity's null check is also true for a destroyed object.
-                    if (part == null || !Swings(i))
+                    if (part == null || !swings[i])
                     {
                         continue;
                     }
 
                     Joint[] joints = part.GetComponents<Joint>();
+                    partOwnJoints[i] = joints;
                     for (int j = 0; j < joints.Length; j++)
                     {
-                        if (partJoints.Contains(joints[j]))
+                        if (joints[j] == null || partJoints.Contains(joints[j]))
                         {
                             continue;
                         }
 
                         partJoints.Add(joints[j]);
+                        CacheHinge(joints[j] as HingeJoint, part);
                         newJoints++;
                         if (newJoints <= AstrayLogged)
                         {
@@ -171,21 +181,6 @@ namespace SummerSync.Unity.Vehicles
                         }
                     }
                 }
-            }
-
-            // Whether that part hangs on a hinge of its own (a door, the bonnet, the boot lid).
-            private bool Swings(int index)
-            {
-                Joint[] joints = partOwnJoints[index];
-                for (int j = 0; joints != null && j < joints.Length; j++)
-                {
-                    if (joints[j] is HingeJoint)
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
             }
 
             /// <summary>

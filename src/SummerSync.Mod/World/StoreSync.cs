@@ -63,11 +63,14 @@ namespace SummerSync.Unity.World
         private readonly NetworkManager manager;
         private readonly List<Product> products = new List<Product>();
         private readonly Dictionary<string, Product> byKey = new Dictionary<string, Product>();
+        private readonly Dictionary<Product, int> loot = new Dictionary<Product, int>();
         private readonly List<Waiting> waiting = new List<Waiting>();
         private readonly int[] scratch = new int[2];
         private readonly int[] billNow = new int[3];
         private int[] billKnown;
         private double clock;
+        private double lootUntil;
+        private float lootRemaining;
         private double nextBillTell;
         private TallyReplication current;
         private double nextSearch;
@@ -91,6 +94,34 @@ namespace SummerSync.Unity.World
         {
             this.log = log;
             this.manager = manager;
+        }
+
+        internal Transform Register
+        {
+            get { return found && till != null ? till.transform : null; }
+        }
+
+        internal event Action<float> LootTaken;
+
+        internal void ArmLoot(double now)
+        {
+            CancelLoot();
+            for (int i = 0; i < products.Count; i++)
+            {
+                Product product = products[i];
+                Read(product, scratch);
+                if (scratch[0] > 0) loot.Add(product, scratch[0]);
+            }
+
+            lootRemaining = 750f;
+            lootUntil = now + 45;
+        }
+
+        internal void CancelLoot()
+        {
+            loot.Clear();
+            lootRemaining = 0f;
+            lootUntil = 0;
         }
 
         /// <summary>
@@ -118,6 +149,7 @@ namespace SummerSync.Unity.World
 
                 products.Clear();
                 byKey.Clear();
+                CancelLoot();
                 waiting.Clear();
                 found = false;
                 searchReported = false;
@@ -129,6 +161,8 @@ namespace SummerSync.Unity.World
             {
                 return;
             }
+
+            if (loot.Count > 0 && now >= lootUntil) CancelLoot();
 
             if (!found && now >= nextSearch)
             {
@@ -343,11 +377,31 @@ namespace SummerSync.Unity.World
 
                 int[] before = { product.KnownCounter, product.KnownTaken };
                 int[] after = { scratch[0], scratch[1] };
+                CheckLoot(product, before, after);
                 product.KnownCounter = after[0];
                 product.KnownTaken = after[1];
                 current.Tell(product.Key, before, after);
                 log.Info(LogCategory.Fsm, "Shop: this game " + Describe(product, before, after) + "; told.");
             }
+        }
+
+        private void CheckLoot(Product product, int[] before, int[] after)
+        {
+            int reserved;
+            if (before[0] <= after[0] || !loot.TryGetValue(product, out reserved)) return;
+
+            int units = TillCooldown.StolenUnits(reserved, before[0], after[0], before[1], after[1]);
+            int left = reserved - Math.Min(reserved, before[0] - after[0]);
+            if (left == 0) loot.Remove(product);
+            else loot[product] = left;
+
+            Action<float> taken = LootTaken;
+            if (units == 0 || taken == null) return;
+            float refund = Math.Min(lootRemaining, units * Math.Max(0f, PriceOf(product)));
+            if (!(refund > 0f)) return;
+            lootRemaining -= refund;
+            if (lootRemaining <= 0f) CancelLoot();
+            taken(refund);
         }
 
         private void OnStateWanted(string key, int[] values)
@@ -420,9 +474,12 @@ namespace SummerSync.Unity.World
 
                 if (before[0] != product.KnownCounter || before[1] != product.KnownTaken)
                 {
-                    current.Tell(product.Key, new[] { product.KnownCounter, product.KnownTaken }, before);
+                    int[] known = { product.KnownCounter, product.KnownTaken };
+                    CheckLoot(product, known, before);
+                    current.Tell(product.Key, known, before);
                 }
 
+                if (next.IsChange) CheckLoot(product, before, after);
                 Write(product, after);
                 product.KnownCounter = after[0];
                 product.KnownTaken = after[1];

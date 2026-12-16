@@ -1500,7 +1500,7 @@ namespace SummerSync.Unity.Weapons
 
             if (rpg != null)
             {
-                destruction.DetonateRpg(center, normal, directHit, rpg.BlastRadius, rpg.BlastForce, dealsPhysics, currentLocalPlayer);
+                destruction.DetonateRpg(center, normal, directHit, rpg.BlastRadius, rpg.BlastForce, dealsPhysics, currentLocalPlayer, vehicles);
             }
         }
 

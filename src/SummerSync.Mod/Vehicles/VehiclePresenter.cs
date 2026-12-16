@@ -10,6 +10,7 @@ using SummerSync.Core.Net;
 using SummerSync.Core.Objects;
 using SummerSync.Core.Players;
 using SummerSync.Core.Vehicles;
+using SummerSync.Core.World;
 using UnityEngine;
 
 namespace SummerSync.Unity.Vehicles
@@ -142,6 +143,7 @@ namespace SummerSync.Unity.Vehicles
         private readonly List<Tracked> tracked = new List<Tracked>();
         private ObjectReplication current;
         private Transform player;
+        private Transform struckPlayer;
         private double nextSearch;
         private bool searched;
         private Tracked driven;
@@ -344,7 +346,7 @@ namespace SummerSync.Unity.Vehicles
 
                 // At the wheel the game hangs the player from the driver's head, inside the vehicle. A passenger hangs from
                 // the mod's seat, and one who lies down to sleep on a seat from the bed's pivot: neither drives.
-                if (player.parent != null && player.parent != seatLean && !inBed && player.IsChildOf(vehicle.Root))
+                if (!localDead && player.parent != null && player.parent != seatLean && !inBed && player.IsChildOf(vehicle.Root))
                 {
                     driven = vehicle;
                 }
@@ -366,7 +368,7 @@ namespace SummerSync.Unity.Vehicles
             NoteRide();
             StopThrow();
 
-            current.SetHeld(driven != null ? driven.Shared : carried != null ? carried.Shared : touched != null ? touched.Shared : null);
+            current.SetHeld(localDead ? null : driven != null ? driven.Shared : carried != null ? carried.Shared : touched != null ? touched.Shared : null);
             Watch();
             simulatesAny = false;
             for (int i = 0; i < tracked.Count; i++)
@@ -426,25 +428,73 @@ namespace SummerSync.Unity.Vehicles
                 Tracked vehicle = tracked[i];
                 if (vehicle.Body != null && vehicle.Following)
                 {
+                    vehicle.StabilizeHinges();
                     vehicle.KeepPartsAwake();
+                    bool stepped;
                     if (vehicle.InContact)
                     {
                         vehicle.LoudSkid();
                         Track(vehicle);
+                        stepped = !vehicle.Shared.AtRest && vehicle.Shared.HasTarget && Time.fixedTime >= vehicle.LooseUntil;
                     }
                     else
                     {
-                        bool moved = Move(vehicle);
+                        stepped = Move(vehicle);
                         NoteSkid(vehicle);
-                        if (moved)
+                        if (stepped)
                         {
                             NoteFollowStep(vehicle);
                         }
+                    }
+
+                    if (stepped)
+                    {
+                        CheckPedestrian(vehicle);
                     }
                 }
             }
 
             NoteDrivenStep();
+        }
+
+        public bool TakePedestrianHit(Transform local)
+        {
+            bool hit = local != null && struckPlayer == local;
+            struckPlayer = null;
+            return hit;
+        }
+
+        private void CheckPedestrian(Tracked car)
+        {
+            if (!World.SessionEvents.Enabled(SessionRules.RunOvers)) return;
+            if (struckPlayer != null || player == null || player.parent != null || driven != null || seatedIn != null
+                || ridden != null || stayedIn != null || car.JoltedNow || !car.Shared.Held || !car.Shared.HasId
+                || car.Shared.Role != BodyRole.Follow || manager.Players == null) return;
+            Vector3 travel = car.LastTravel;
+            float distance = travel.magnitude;
+            if (distance < PedestrianImpact.MinimumSpeed * Time.fixedDeltaTime || (player.position - car.Body.position).sqrMagnitude > 400f) return;
+            var remotes = manager.Players.Remotes;
+            for (int i = 0; i < remotes.Count; i++)
+            {
+                RemotePlayer remote = remotes[i];
+                if (!remote.Visible || !remote.InWorld || !PedestrianImpact.CanStrike(distance, Time.fixedDeltaTime, car.StepsSinceJolt, car.Shared.Owner, remote.Id, remote.Shown.Driving, car.Shared.Id, remote.Shown.Parent)) continue;
+                CharacterController cc = player.GetComponent<CharacterController>();
+                if (cc == null || !cc.enabled || !cc.gameObject.activeInHierarchy) return;
+                Vector3 dir = travel.normalized;
+                Vector3 center = player.TransformPoint(cc.center) + dir * 0.12f;
+                Vector3 half = Vector3.up * Mathf.Max(0f, cc.height * 0.5f - cc.radius);
+                RaycastHit[] hits = Physics.CapsuleCastAll(center - half, center + half, cc.radius, -dir, distance + 0.12f, ~0);
+                foreach (RaycastHit hit in hits)
+                {
+                    Collider col = hit.collider;
+                    if (col != null && !col.isTrigger && col.transform.IsChildOf(car.Root) && Vector3.Dot(hit.normal, dir) > 0.25f)
+                    {
+                        struckPlayer = player;
+                        break;
+                    }
+                }
+                return;
+            }
         }
 
         /// <summary>Where the vehicle that the local player drives is, and how fast it goes. False on foot.</summary>
@@ -1359,6 +1409,7 @@ namespace SummerSync.Unity.Vehicles
         /// <summary>Gives every vehicle back to the game as the game had it.</summary>
         public void ReleaseAll()
         {
+            struckPlayer = null;
             watched = null;
             handBody = null;
             stayedIn = null;
@@ -2027,6 +2078,15 @@ namespace SummerSync.Unity.Vehicles
             // (seen on 2026-10-13, in the one build that did it: a door shut at -154 degrees).
             private HingeJoint[] partHinge;
             private Vector3[] partAnchor;
+            private bool[] swings;
+            private readonly List<FollowedHinge> followedHinges = new List<FollowedHinge>();
+            private int parkedPartSteps;
+
+            private struct FollowedHinge
+            {
+                public HingeJoint Hinge;
+                public Rigidbody Part;
+            }
 
             // The joints that hold its parts to it (a door's hinge and lock, a bumper's, the windscreen's), and how hard
             // the game last made each hold. While it follows, none breaks: the vehicle is moved here by the mod, and what
@@ -2113,11 +2173,22 @@ namespace SummerSync.Unity.Vehicles
                 }
 
                 partJoints.Clear();
+                followedHinges.Clear();
+                swings = new bool[parts.Length];
                 partOwnJoints = new Joint[parts.Length][];
                 for (int i = 0; i < parts.Length; i++)
                 {
                     partOwnJoints[i] = parts[i].GetComponents<Joint>();
                     partJoints.AddRange(partOwnJoints[i]);
+                    for (int j = 0; j < partOwnJoints[i].Length; j++)
+                    {
+                        HingeJoint hinge = partOwnJoints[i][j] as HingeJoint;
+                        if (hinge != null)
+                        {
+                            swings[i] = true;
+                            CacheHinge(hinge, parts[i]);
+                        }
+                    }
                 }
 
                 WatchJointBreaks();
@@ -2128,8 +2199,7 @@ namespace SummerSync.Unity.Vehicles
 
                 partHinge = new HingeJoint[parts.Length];
                 partAnchor = new Vector3[parts.Length];
-                Vector3 scale = root.lossyScale;
-                bool plain = Mathf.Abs(scale.x - 1f) < 0.001f && Mathf.Abs(scale.y - 1f) < 0.001f && Mathf.Abs(scale.z - 1f) < 0.001f;
+                bool plain = UnitScale(root.lossyScale);
                 for (int i = 0; plain && i < parts.Length; i++)
                 {
                     HingeJoint hinge = parts[i].GetComponent<HingeJoint>();
@@ -2139,6 +2209,19 @@ namespace SummerSync.Unity.Vehicles
                         partAnchor[i] = root.InverseTransformPoint(parts[i].transform.TransformPoint(hinge.anchor));
                     }
                 }
+            }
+
+            private void CacheHinge(HingeJoint hinge, Rigidbody part)
+            {
+                if (hinge != null && hinge.connectedBody == Body)
+                {
+                    followedHinges.Add(new FollowedHinge { Hinge = hinge, Part = part });
+                }
+            }
+
+            private static bool UnitScale(Vector3 scale)
+            {
+                return Mathf.Abs(scale.x - 1f) < 0.001f && Mathf.Abs(scale.y - 1f) < 0.001f && Mathf.Abs(scale.z - 1f) < 0.001f;
             }
 
             /// <summary>
@@ -2309,6 +2392,8 @@ namespace SummerSync.Unity.Vehicles
             {
                 get { return lastStep.magnitude; }
             }
+
+            public Vector3 LastTravel { get { return lastStep; } }
 
             /// <summary>Plain steps of following since the last jolt or the last time it was put somewhere.</summary>
             public int StepsSinceJolt { get; private set; }
@@ -2905,18 +2990,58 @@ namespace SummerSync.Unity.Vehicles
                 }
             }
 
-            /// <summary>While following, in every physics step: no part of the vehicle is left asleep.</summary>
+            public void StabilizeHinges()
+            {
+                if (followedHinges.Count == 0 || Body == null || !Body.isKinematic || !Placed
+                    || Shared.Role != BodyRole.Follow || !UnitScale(Root.lossyScale)) return;
+                for (int i = 0; i < followedHinges.Count; i++)
+                {
+                    FollowedHinge link = followedHinges[i];
+                    HingeJoint hinge = link.Hinge;
+                    Rigidbody part = link.Part;
+                    if (hinge == null || hinge.connectedBody != Body || part == null || part.isKinematic
+                        || !part.gameObject.activeInHierarchy || !part.transform.IsChildOf(Root)) continue;
+
+                    HoldJoint(hinge);
+                    Vector3 gap = Body.position + Body.rotation * hinge.connectedAnchor - (part.position + part.rotation * hinge.anchor);
+                    if (gap.sqrMagnitude > 0.0225f && IsNumber(gap) && UnitScale(part.transform.lossyScale))
+                    {
+                        part.position += gap;
+                        part.velocity = Time.fixedDeltaTime > 0f ? lastStep / Time.fixedDeltaTime : Vector3.zero;
+                        part.angularVelocity = Vector3.zero;
+                    }
+                }
+            }
+
+            /// <summary>While following, keeps the parts awake, checking the parked vehicle's other parts less often than hinges.</summary>
             public void KeepPartsAwake()
             {
+                if (AtRest && Shared.AtRest && !InContact && ++parkedPartSteps < 12)
+                {
+                    for (int i = 0; i < followedHinges.Count; i++)
+                    {
+                        FollowedHinge link = followedHinges[i];
+                        if (link.Hinge != null && link.Hinge.connectedBody == Body)
+                        {
+                            WakePart(link.Part);
+                        }
+                    }
+                    return;
+                }
+
+                parkedPartSteps = 0;
                 for (int i = 0; i < parts.Length; i++)
                 {
-                    Rigidbody part = parts[i];
+                    WakePart(parts[i]);
+                }
+            }
 
-                    // Unity's null check is also true for a destroyed object.
-                    if (part != null && !part.isKinematic && part.gameObject.activeInHierarchy && part.IsSleeping())
-                    {
-                        part.WakeUp();
-                    }
+            private static void WakePart(Rigidbody part)
+            {
+                // Unity's null check is also true for a destroyed object.
+                if (part != null && !part.isKinematic && part.gameObject.activeInHierarchy && part.IsSleeping())
+                {
+                    part.WakeUp();
                 }
             }
 
@@ -2964,24 +3089,29 @@ namespace SummerSync.Unity.Vehicles
                         }
                     }
 
-                    // What the game set since the last frame is how hard the game makes it hold now.
-                    float force = joint.breakForce;
-                    float torque = joint.breakTorque;
-                    if (!HeldJoints.IsGames(force) && !HeldJoints.IsGames(torque))
-                    {
-                        continue;
-                    }
-
-                    int known = holds.Count;
-                    holds.Read(joint.GetInstanceID(), force, torque);
-                    if (holds.Count > known)
-                    {
-                        held.Add(joint);
-                    }
-
-                    joint.breakForce = HeldJoints.Held;
-                    joint.breakTorque = HeldJoints.Held;
+                    HoldJoint(joint);
                 }
+            }
+
+            private void HoldJoint(Joint joint)
+            {
+                // What the game set since the last frame is how hard the game makes it hold now.
+                float force = joint.breakForce;
+                float torque = joint.breakTorque;
+                if (!HeldJoints.IsGames(force) && !HeldJoints.IsGames(torque))
+                {
+                    return;
+                }
+
+                int known = holds.Count;
+                holds.Read(joint.GetInstanceID(), force, torque);
+                if (holds.Count > known)
+                {
+                    held.Add(joint);
+                }
+
+                joint.breakForce = HeldJoints.Held;
+                joint.breakTorque = HeldJoints.Held;
             }
 
             // Whether the joint is the hinge that holds its part to the vehicle's body (a door's), not a latch.

@@ -452,6 +452,7 @@ namespace SummerSync.Core.World
 
                     string name;
                     int[] change = ReadTally(out name);
+                    if (name.StartsWith("host/", StringComparison.Ordinal)) return;
                     Heard++;
                     Action<string, int[], byte> handler = ChangeWanted;
                     if (handler != null)
@@ -468,6 +469,7 @@ namespace SummerSync.Core.World
 
                     string name;
                     int[] values = ReadTally(out name);
+                    if (name.StartsWith("host/", StringComparison.Ordinal)) return;
                     Heard++;
                     Remember(name, values);
                     writer.Reset();

@@ -8,7 +8,9 @@ using SummerSync.Core.Diagnostics;
 using SummerSync.Core.Logging;
 using SummerSync.Core.Players;
 using SummerSync.Core.Vehicles;
+using SummerSync.Core.World;
 using SummerSync.Unity.Net;
+using SummerSync.Unity.World;
 using UnityEngine;
 
 namespace SummerSync.Unity
@@ -124,6 +126,13 @@ namespace SummerSync.Unity
             ModRuntime.UseGunsSetting(gunsEnabled);
             Settings.AddButton("Repair / restore RPG destruction & bullet holes", ModRuntime.RequestDestructionRepair, true);
             Settings.AddText("Equip/holster: G | Cycle: Tab/Scroll | Slots: 5-9, 0:Vape | Fire/Hit: LMB | ADS: RMB | Reload/Pod: R.", true);
+
+            Settings.AddHeader("Host settings", false, true);
+            SessionEvents.Bind(Settings.AddText("Only the host can change these rules.", true));
+            Settings.AddButton("Toggle mafia drive-bys", () => SessionEvents.Toggle(SessionRules.Mafia), true);
+            Settings.AddButton("Toggle shop and pub robberies", () => SessionEvents.Toggle(SessionRules.Robberies), true);
+            Settings.AddButton("Toggle extra pedestrians", () => SessionEvents.Toggle(SessionRules.Roamers), true);
+            Settings.AddButton("Toggle run-over deaths", () => SessionEvents.Toggle(SessionRules.RunOvers), true);
 
             Settings.AddHeader("Roaming MSC NPCs", false, true);
             roamingNpcsEnabled = Settings.AddCheckBox("roamingNpcsEnabled", "Spawn extra roaming native MSC NPCs across the map (shootable)", true, null, true);

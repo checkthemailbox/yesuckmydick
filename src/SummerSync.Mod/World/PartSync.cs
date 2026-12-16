@@ -577,6 +577,13 @@ namespace SummerSync.Unity.World
 
             bool game = GameInstalled(slot);
             bool want = shown.IsInstalled(slot.Index);
+            bool isDoor = want && !game && (slot.Entry.Name == "DatabaseBody/Door_Left" || slot.Entry.Name == "DatabaseBody/Door_Right");
+            if (isDoor && !disassembling && !slot.Stuck && !slot.Swapped
+                && (slot.HeldBackUntil != 0.0 || slot.PutBacks > 0 || !slot.Driving) && !vehicles.SimulatesRoot(car))
+            {
+                StabilizeDoor(slot);
+            }
+
             if (slot.Driving)
             {
                 int took;
@@ -738,7 +745,7 @@ namespace SummerSync.Unity.World
                         slot.PutBacks = 0;
                     }
 
-                    slot.HeldBackUntil = now + HoldBackSeconds;
+                    slot.HeldBackUntil = now + (isDoor ? 0.25 : HoldBackSeconds);
                     log.Info(Category, "Car: '" + slot.Entry.Name + "' came off by itself here, where the car is not run: the game that runs it says whether it fell.");
                     return;
                 }
@@ -752,6 +759,13 @@ namespace SummerSync.Unity.World
                 slot.PutBackAt = now;
                 if (++slot.PutBacks > MostPutBacks)
                 {
+                    if (isDoor)
+                    {
+                        slot.HeldBackUntil = now + 3;
+                        slot.PutBacks = 0;
+                        return;
+                    }
+
                     // It falls again as soon as it is put back: left as it is, rather than put back for ever.
                     slot.Stuck = true;
                     log.Warning(Category, "Car: '" + slot.Entry.Name + "' keeps coming off here by itself: it is left off until the session's car changes there.");
@@ -787,6 +801,19 @@ namespace SummerSync.Unity.World
                 + (game ? WheelName(slot) : string.Empty)
                 + ": the others are told" + (game && partRef == 0 ? ", without a shared number: each puts in its own nearest part of that name" : string.Empty) + ".");
             Changed(slot, game, true, now);
+        }
+
+        private void StabilizeDoor(Slot slot)
+        {
+            GameObject door = SatsumaParts.PartOf(slot.Entry, slot.Data);
+            if (door == null || !door.activeInHierarchy || door.transform.IsChildOf(player)) return;
+            Rigidbody body = door.GetComponent<Rigidbody>();
+            if (body == null || body.isKinematic || door.GetComponent<HingeJoint>() != null) return;
+            if (body.velocity.sqrMagnitude > 100f || body.angularVelocity.sqrMagnitude > 100f)
+            {
+                body.velocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
         }
 
         // For a wheel slot, which wheel is on it (the name the game saves it by, its "Use" ID), to compare between games.

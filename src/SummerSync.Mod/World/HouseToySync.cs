@@ -153,9 +153,10 @@ namespace SummerSync.Unity.World
             hoverTargetId = 0;
             hoverTargetName = null;
 
+            bool showAttachment = false;
             if (targetKind != TargetNone)
             {
-                UpdateAttachedState(dt, localPlayer, localId);
+                showAttachment = UpdateAttachedState(dt, localPlayer, localId);
             }
             else
             {
@@ -184,6 +185,12 @@ namespace SummerSync.Unity.World
             if (!blockInput && !Cursor.visible)
             {
                 HandleInput(localPlayer, localId);
+            }
+
+            if (targetKind != TargetNone)
+            {
+                Camera camera = showAttachment ? FindCamera(localPlayer) : null;
+                SetVisualVisible(showAttachment && (camera == null || (camera.transform.position - root.transform.position).sqrMagnitude > 0.16f));
             }
 
             UpdateVibration(dt);
@@ -295,7 +302,7 @@ namespace SummerSync.Unity.World
             }
         }
 
-        private void UpdateAttachedState(float dt, Transform localPlayer, int localId)
+        private bool UpdateAttachedState(float dt, Transform localPlayer, int localId)
         {
             EnsureAttachedPhysics(true);
 
@@ -313,11 +320,11 @@ namespace SummerSync.Unity.World
                     root.transform.rotation = rot;
 
                     ApplyLocalPlayerSpeedBoost(dt, localPlayer);
-                    return;
+                    return false;
                 }
 
                 // Stuck in another player's butt!
-                PlayerAvatar av;
+                PlayerAvatar av = null;
                 Vector3 pos;
                 Quaternion r;
                 if (players != null && players.TryGetAvatar((byte)targetId, out av) && av != null && av.TryButtPose(out pos, out r))
@@ -325,12 +332,14 @@ namespace SummerSync.Unity.World
                     root.transform.position = pos;
                     root.transform.rotation = r;
                     canPullFromOther = (pos - localPlayer.position).sqrMagnitude <= StickRange * StickRange;
-                    return;
+                    return true;
                 }
+
+                if (av != null && av.IsAlive) return false;
 
                 // Remote player disconnected or left world: detach cleanly locally.
                 DetachAndDrop(localPlayer, false);
-                return;
+                return false;
             }
 
             if (targetKind == TargetRoamer)
@@ -349,12 +358,14 @@ namespace SummerSync.Unity.World
 
                     roamingNpcs.SetRoamerButtBoost(targetId, mode > 0, mode == 2);
                     canPullFromOther = (pos - localPlayer.position).sqrMagnitude <= (StickRange + 0.6f) * (StickRange + 0.6f);
-                    return;
+                    return true;
                 }
 
                 // NPC died or despawned: pop it back out right where it was!
                 DetachAndDrop(localPlayer, true);
             }
+
+            return false;
         }
 
         private void ApplyLocalPlayerSpeedBoost(float dt, Transform localPlayer)
@@ -449,6 +460,7 @@ namespace SummerSync.Unity.World
             if (root != null)
             {
                 root.transform.parent = null;
+                root.transform.localScale = Vector3.one;
                 root.transform.position = dropPos;
                 root.transform.rotation = Quaternion.identity;
             }
@@ -512,6 +524,7 @@ namespace SummerSync.Unity.World
             if (attached)
             {
                 if (root.transform.parent != null) root.transform.parent = null;
+                if (root.transform.localScale != Vector3.one) root.transform.localScale = Vector3.one;
                 if (root.layer != 0) root.layer = 0;
                 if (baseCol != null && baseCol.enabled) baseCol.enabled = false;
                 if (shaftCol != null && shaftCol.enabled) shaftCol.enabled = false;
@@ -528,6 +541,7 @@ namespace SummerSync.Unity.World
             }
             else
             {
+                SetVisualVisible(true);
                 root.layer = PickableLayer;
                 root.tag = "PART";
                 if (baseCol != null && !baseCol.enabled) baseCol.enabled = true;
@@ -537,6 +551,14 @@ namespace SummerSync.Unity.World
                     if (body.isKinematic) body.isKinematic = false;
                     body.useGravity = true;
                 }
+            }
+        }
+
+        private void SetVisualVisible(bool visible)
+        {
+            if (visual != null && visual.gameObject.activeSelf != visible)
+            {
+                visual.gameObject.SetActive(visible);
             }
         }
 

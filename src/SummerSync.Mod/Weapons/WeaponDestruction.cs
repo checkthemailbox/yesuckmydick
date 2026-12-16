@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HutongGames.PlayMaker;
 using SummerSync.Unity.Assets;
 using SummerSync.Unity.Players;
+using SummerSync.Unity.Vehicles;
 using SummerSync.Unity.World;
 using UnityEngine;
 
@@ -11,7 +12,7 @@ namespace SummerSync.Unity.Weapons
     /// <summary>
     /// Realistic soft billboard particle VFX (wispy fading barrel smoke, spiky additive sparks,
     /// billowing explosion fire &amp; smoke clouds, blood mist, realistic bullet holes) and full RPG-7
-    /// world destruction (cars break into pieces, house/buildings/props shatter into MSC-textured
+    /// world destruction (house/buildings/props shatter into MSC-textured
     /// debris, ground blasts create sculpted dirt craters).
     /// Native &amp; roaming NPCs never drop items/groceries into the world and play hi.mp3 on death.
     /// </summary>
@@ -1006,7 +1007,7 @@ namespace SummerSync.Unity.Weapons
             }
         }
 
-        public void DetonateRpg(Vector3 center, Vector3 hitNormal, Collider directHit, float radius, float force, bool dealsPhysics, Transform localPlayer)
+        public void DetonateRpg(Vector3 center, Vector3 hitNormal, Collider directHit, float radius, float force, bool dealsPhysics, Transform localPlayer, VehiclePresenter vehicles)
         {
             EnsureAssets();
 
@@ -1047,24 +1048,23 @@ namespace SummerSync.Unity.Weapons
             // 2. Scan everything in blast radius
             Collider[] cols = Physics.OverlapSphere(center, radius);
             var pushedBodies = new HashSet<Rigidbody>();
-            var wreckedCars = new HashSet<Transform>();
             var shatteredObjects = new HashSet<GameObject>();
             var blastedRoamers = new HashSet<int>();
             var blastedNativeNpcs = new HashSet<int>();
             int shatterBudget = 16;
 
-            if (directHit != null)
+            if (directHit != null && !ProtectedVehicle(directHit.transform, vehicles))
             {
-                TryShatterOrWreck(directHit, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
+                TryShatterOrWreck(directHit, center, radius, force, localPlayer, vehicles, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
             }
 
             for (int i = 0; i < cols.Length; i++)
             {
                 Collider col = cols[i];
-                if (col == null) continue;
+                if (col == null || ProtectedVehicle(col.transform, vehicles)) continue;
                 if (localPlayer != null && col.transform.IsChildOf(localPlayer)) continue;
 
-                TryShatterOrWreck(col, center, radius, force, localPlayer, wreckedCars, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
+                TryShatterOrWreck(col, center, radius, force, localPlayer, vehicles, shatteredObjects, blastedRoamers, blastedNativeNpcs, ref shatterBudget);
 
                 Rigidbody rb = col.attachedRigidbody;
                 if (rb != null && !rb.isKinematic && pushedBodies.Add(rb))
@@ -1074,13 +1074,33 @@ namespace SummerSync.Unity.Weapons
             }
         }
 
+        private static bool ProtectedVehicle(Transform part, VehiclePresenter vehicles)
+        {
+            if (VehicleHierarchy(part, vehicles)) return true;
+            Rigidbody body = part.GetComponentInParent<Rigidbody>();
+            if (body == null) return false;
+            foreach (Joint joint in body.GetComponents<Joint>())
+            {
+                if (joint != null && joint.connectedBody != null && VehicleHierarchy(joint.connectedBody.transform, vehicles)) return true;
+            }
+            return false;
+        }
+
+        private static bool VehicleHierarchy(Transform part, VehiclePresenter vehicles)
+        {
+            return (vehicles != null && vehicles.RootOf(part) != null)
+                || part.GetComponentInParent<Drivetrain>() != null
+                || part.GetComponentInParent<CarDynamics>() != null
+                || part.GetComponentInParent<CarController>() != null;
+        }
+
         private void TryShatterOrWreck(
             Collider col,
             Vector3 center,
             float radius,
             float force,
             Transform localPlayer,
-            HashSet<Transform> wreckedCars,
+            VehiclePresenter vehicles,
             HashSet<GameObject> shatteredObjects,
             HashSet<int> blastedRoamers,
             HashSet<int> blastedNativeNpcs,
@@ -1119,26 +1139,12 @@ namespace SummerSync.Unity.Weapons
                 return;
             }
 
-            // C. Vehicles -> Break into pieces!
-            Drivetrain dt = col.GetComponentInParent<Drivetrain>();
-            CarDynamics cd = dt == null ? col.GetComponentInParent<CarDynamics>() : null;
-            Transform carRoot = dt != null ? dt.transform : (cd != null ? cd.transform : null);
-            if (carRoot != null)
-            {
-                if (wreckedCars.Add(carRoot))
-                {
-                    BreakCarIntoPieces(carRoot, center, radius, force, localPlayer);
-                }
-
-                return;
-            }
-
             // D. Buildings, Player House, Walls, Roofs, Doors, Furniture, Trees, Props!
             if (shatterBudget <= 0) return;
             if (IsGroundOrRoad(t, Vector3.up) || IsProtectedSystemObject(t)) return;
 
             GameObject target = ResolveDestructiblePiece(col);
-            if (target == null || !shatteredObjects.Add(target)) return;
+            if (target == null || ProtectedVehicle(target.transform, vehicles) || !shatteredObjects.Add(target)) return;
             if (IsNativeNpc(target.transform) || target.GetComponentInParent<RoamingNpcHitbox>() != null) return;
 
             Renderer rend = target.GetComponent<Renderer>();
@@ -1173,76 +1179,14 @@ namespace SummerSync.Unity.Weapons
                 }
 
                 int chunkCount = Mathf.Clamp((int)(sizeMag * 1.1f), 4, 8);
-                SpawnDebrisBurst(b.center, center, chunkCount, Mathf.Clamp(sizeMag * 0.10f, 0.14f, 0.42f), pieceMat ?? dirtMat);
+                SpawnDebrisBurst(b.center, center, chunkCount, Mathf.Clamp(sizeMag * 0.10f, 0.14f, 0.42f), pieceMat ?? dirtMat, true);
                 shatterBudget--;
             }
             else
             {
-                SpawnDebrisBurst(center + Vector3.up * 0.4f, center, 8, 0.28f, pieceMat ?? dirtMat);
+                SpawnDebrisBurst(center + Vector3.up * 0.4f, center, 8, 0.28f, pieceMat ?? dirtMat, true);
                 shatterBudget -= 2;
             }
-        }
-
-        private void BreakCarIntoPieces(Transform carRoot, Vector3 center, float radius, float force, Transform localPlayer)
-        {
-            bool localInside = localPlayer != null && localPlayer.IsChildOf(carRoot);
-
-            if (!localInside)
-            {
-                Joint[] joints = carRoot.GetComponentsInChildren<Joint>(false);
-                int snapped = 0;
-                for (int i = 0; i < joints.Length && snapped < 18; i++)
-                {
-                    Joint j = joints[i];
-                    if (j == null) continue;
-                    if (j.transform.name.IndexOf("wheel", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    Rigidbody jrb = j.GetComponent<Rigidbody>();
-                    UnityEngine.Object.Destroy(j);
-                    if (jrb != null)
-                    {
-                        jrb.isKinematic = false;
-                        jrb.transform.parent = null;
-                        jrb.AddExplosionForce(force * 0.35f, center, radius, 2.2f, ForceMode.Impulse);
-                        jrb.AddTorque(UnityEngine.Random.insideUnitSphere * 65f, ForceMode.Impulse);
-                    }
-
-                    snapped++;
-                }
-            }
-
-            Transform windshield = carRoot.Find("Windshield");
-            if (windshield != null)
-            {
-                PlayMakerFSM[] fsms = windshield.GetComponents<PlayMakerFSM>();
-                for (int i = 0; i < fsms.Length; i++)
-                {
-                    FsmBool damaged = fsms[i].FsmVariables.FindFsmBool("Damaged");
-                    if (damaged != null) damaged.Value = true;
-                    fsms[i].SendEvent("BREAK");
-                }
-            }
-
-            Material carMat = FindObjectMaterial(carRoot) ?? dirtMat;
-            SpawnDebrisBurst(carRoot.position + Vector3.up * 0.7f, center, 10, 0.28f, carMat);
-
-            Rigidbody carRb = carRoot.GetComponent<Rigidbody>();
-            if (carRb != null && !carRb.isKinematic)
-            {
-                carRb.AddExplosionForce(force * 1.15f, center, radius, 2.1f, ForceMode.Impulse);
-                carRb.AddTorque(UnityEngine.Random.insideUnitSphere * 350f, ForceMode.Impulse);
-            }
-
-            fires.Add(new FireEmitter
-            {
-                Anchor = carRoot,
-                LocalOffset = Vector3.up * 0.45f,
-                WorldPos = carRoot.position + Vector3.up * 0.45f,
-                Radius = 0.65f,
-                Remaining = 22f,
-                NextPuff = 0f,
-                IsCar = true,
-                DealsDamage = false,
-            });
         }
 
         private void DamageNativeNpc(Transform hitTransform, Vector3 hitPoint, Vector3 shotDir, float damage, float impulse)
@@ -1394,8 +1338,6 @@ namespace SummerSync.Unity.Weapons
             MeshRenderer rimR = rim.AddComponent<MeshRenderer>();
             rimR.sharedMaterial = craterRimMat;
             rimR.receiveShadows = true;
-            MeshCollider rimCol = rim.AddComponent<MeshCollider>();
-            rimCol.sharedMesh = craterRimMesh;
 
             craters.Enqueue(root);
             while (craters.Count > MaxCraters)
@@ -1405,7 +1347,7 @@ namespace SummerSync.Unity.Weapons
             }
         }
 
-        private void SpawnDebrisBurst(Vector3 origin, Vector3 blastCenter, int count, float baseScale, Material mat)
+        private void SpawnDebrisBurst(Vector3 origin, Vector3 blastCenter, int count, float baseScale, Material mat, bool visualOnly = false)
         {
             for (int i = 0; i < count; i++)
             {
@@ -1416,6 +1358,7 @@ namespace SummerSync.Unity.Weapons
                 }
 
                 GameObject chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                if (visualOnly) chunk.GetComponent<Collider>().enabled = false;
                 chunk.name = "SSDebris";
                 chunk.transform.position = origin + UnityEngine.Random.insideUnitSphere * 0.65f;
                 chunk.transform.rotation = UnityEngine.Random.rotation;

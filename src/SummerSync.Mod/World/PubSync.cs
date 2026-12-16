@@ -97,6 +97,11 @@ namespace SummerSync.Unity.World
         private bool knownAngry;
         private bool knownPissed;
 
+        internal Transform Register
+        {
+            get { return found && till != null ? till.transform : null; }
+        }
+
         public PubSync(Logger log, NetworkManager manager, ObjectPresenter objects)
         {
             this.log = log;

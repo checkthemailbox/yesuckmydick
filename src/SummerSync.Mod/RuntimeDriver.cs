@@ -53,6 +53,9 @@ namespace SummerSync.Unity
         private RoamingNpcSync roamingNpcs;
         private bool roamingNpcsFailed;
         private bool roamingNpcsHudFailed;
+        private SessionEvents sessionEvents;
+        private bool sessionEventsFailed;
+        private bool sessionEventsHudFailed;
         private HouseToySync houseToy;
         private bool houseToyFailed;
         private MopCompatSync mopCompat;
@@ -1177,6 +1180,7 @@ namespace SummerSync.Unity
             frameMeter = new FrameMeter(ModRuntime.Log);
             optimizer = new Optimizer(ModRuntime.Log, ModRuntime.Network.Manager) { Vehicles = vehicles };
             report = new ReportWindow(ModRuntime.Log, ModRuntime.Network.Manager, local => SessionSnapshot.Write(ModRuntime.Network.Manager, vehicles, objects, optimizerFailed ? null : optimizer, local));
+            sessionEvents = new SessionEvents(ModRuntime.Network.Manager, players, traffic, store, pub, money, roamingNpcs, deaths);
             players.OnLevelLoaded(Application.loadedLevelName);
             HostWorld.OnLevelLoaded(Application.loadedLevelName);
             StartCoroutine(AfterEveryPhysicsStep());
@@ -1328,7 +1332,11 @@ namespace SummerSync.Unity
                 try
                 {
                     Transform local = playersFailed ? null : players.LocalPlayer;
-                    report.Update(ModRuntime.Network.Now, local, local != null && !HostWorld.InMenu, windowOpen || (!chatFailed && chat.IsOpen));
+                    bool inWorld = local != null && !HostWorld.InMenu;
+                    bool robbing = inWorld && !Cursor.visible && Time.timeScale > 0f && !sessionEventsFailed
+                        && (ModRuntime.ReportKey == null || ModRuntime.ReportKey.GetKeyValue == KeyCode.F6)
+                        && Input.GetKeyDown(KeyCode.F6) && sessionEvents.CanStartRobbery(local);
+                    report.Update(ModRuntime.Network.Now, local, inWorld, windowOpen || (!chatFailed && chat.IsOpen) || robbing);
                 }
                 catch (Exception exception)
                 {
@@ -2877,6 +2885,27 @@ namespace SummerSync.Unity
             }
             FrameMeter.Mark("store.LateUpdate");
 
+            if (!sessionEventsFailed)
+            {
+                try
+                {
+                    bool blocked = HostWorld.InMenu || Cursor.visible || Time.timeScale <= 0f
+                        || (!chatFailed && chat != null && chat.IsOpen)
+                        || (!pickerFailed && picker != null && picker.IsOpen)
+                        || (!worldsFailed && (worldWindow.IsOpen || worldWindow.Creating))
+                        || (!radioFailed && radio.IsOpen)
+                        || (!reportFailed && report != null && report.IsOpen);
+                    sessionEvents.LateUpdate(HostWorld.InMenu ? null : localPlayer, blocked);
+                }
+                catch (Exception exception)
+                {
+                    sessionEventsFailed = true;
+                    sessionEvents.Dispose();
+                    ModRuntime.Log.Error(LogCategory.Player, "Session events failed until the main menu loads again. " + exception);
+                }
+            }
+            FrameMeter.Mark("sessionEvents.LateUpdate");
+
             if (!moneyFailed)
             {
                 try
@@ -2988,6 +3017,19 @@ namespace SummerSync.Unity
                 {
                     roamingNpcsHudFailed = true;
                     ModRuntime.Log.Error(LogCategory.Player, "Roaming NPC combat HUD failed until the main menu loads again. " + exception);
+                }
+            }
+
+            if (!sessionEventsFailed && !sessionEventsHudFailed && sessionEvents != null && !HostWorld.InMenu)
+            {
+                try
+                {
+                    sessionEvents.OnGUI();
+                }
+                catch (Exception exception)
+                {
+                    sessionEventsHudFailed = true;
+                    ModRuntime.Log.Error(LogCategory.Player, "Session event HUD failed until the main menu loads again. " + exception);
                 }
             }
 
@@ -3228,6 +3270,7 @@ namespace SummerSync.Unity
             if (radio != null) radio.Release();
             if (pee != null) pee.Dispose();
             if (weapons != null) weapons.Dispose();
+            if (sessionEvents != null) sessionEvents.Dispose();
             if (roamingNpcs != null) roamingNpcs.Dispose();
             if (houseToy != null) houseToy.Dispose();
             if (maybach != null) maybach.Dispose();

@@ -44,8 +44,7 @@ namespace SummerSync.Unity.World
     /// <summary>
     /// Spawns casual roaming NPCs spread sparsely across Perajarvi (1 per landmark zone — never crowded
     /// in a single spot) using ONLY existing native MSC NPCs via <see cref="CharacterModel"/>.
-    /// - Dead NPCs respawn cleanly after ~1 minute (55–65 s), and if the player's area has zero alive
-    ///   roaming NPCs for ~1 minute a distant idle NPC smoothly walks in from nearby.
+    /// - Dead NPCs respawn cleanly after ~1 minute (55–65 s).
     /// - Each NPC life has an independent 5% chance to be secretly armed and pull a gun out on the
     ///   player (pistol, SMG, shotgun, or RK-62) when approached or provoked, engaging in a real gunfight.
     /// - Never drops groceries/bottles into the world and plays hi.mp3 on death.
@@ -58,8 +57,6 @@ namespace SummerSync.Unity.World
         private const float RespawnDelayMin = 55f;
         private const float RespawnDelayMax = 65f;
         private const float CorpseHideDelay = 22f;
-        private const float AmbientSpawnInterval = 60f;
-        private const float NearbyCheckRadius = 120f;
         private const float ArmedChance = 0.05f;
         private const float ArmedDetectRange = 22f;
         private const float ArmedDisengageRange = 58f;
@@ -89,7 +86,7 @@ namespace SummerSync.Unity.World
         {
             new ZoneDef("YARD",                 new Vector3(22f, 0f, 32f),    40f, 0),  // Home dirt road
             new ZoneDef("YARD",                 new Vector3(-46f, 0f, 50f),   46f, 1),  // Home crossroad / mailbox
-            new ZoneDef("STORE",                new Vector3(10f, 0f, -15f),   38f, 2),  // Teimo's shop / pub front
+            new ZoneDef("STORE/SpawnToStore",   new Vector3(3f, 0f, 1f),      10f, 2),  // Teimo's shop / pub front
             new ZoneDef("PERAJARVI",            new Vector3(-26f, 0f, 18f),   45f, 3),  // Perajarvi town road
             new ZoneDef("PERAJARVI",            new Vector3(28f, 0f, -24f),   45f, 4),  // Perajarvi east side
             new ZoneDef("SOCCER",               new Vector3(14f, 0f, -14f),   42f, 5),  // Soccer field
@@ -120,6 +117,7 @@ namespace SummerSync.Unity.World
             public float Yaw;
             public float Hp;
             public float PauseTimer;
+            public float Deferred;
             public float PanicTimer;
             public Vector3 PanicDir;
             public bool Dead;
@@ -163,14 +161,17 @@ namespace SummerSync.Unity.World
         private readonly NetworkManager manager;
         private readonly Transform hostParent;
         private readonly List<Roamer> roamers = new List<Roamer>();
+        private readonly Roamer[] byZone = new Roamer[Zones.Length];
         private readonly List<int> availableLooks = new List<int>();
         private readonly List<NpcTracerFx> npcTracers = new List<NpcTracerFx>();
         private TallyReplication currentTallies;
         private GameObject container;
+        private Transform player;
+        private Transform death;
+        private float nextDeathLook;
         private bool initializedForWorld;
         private double nextSpawnRetry;
         private int lastWantedCount = -1;
-        private float ambientSpawnTimer = AmbientSpawnInterval;
 
         // Local player health & red hit-flash HUD when shot by an armed NPC
         private float localPlayerHp = PlayerMaxHp;
@@ -193,6 +194,7 @@ namespace SummerSync.Unity.World
         public void LateUpdate(double now, Transform localPlayer)
         {
             SyncTallies();
+            player = localPlayer;
 
             float dt = Time.deltaTime;
             UpdateNpcTracers(dt);
@@ -208,7 +210,8 @@ namespace SummerSync.Unity.World
                 timeSinceHit = 99f;
                 damageFlash = 0f;
                 alertBannerTimer = 0f;
-                ambientSpawnTimer = AmbientSpawnInterval;
+                death = null;
+                nextDeathLook = 0f;
                 return;
             }
 
@@ -229,7 +232,7 @@ namespace SummerSync.Unity.World
                 }
             }
 
-            bool enabled = ModRuntime.RoamingNpcsEnabled;
+            bool enabled = ModRuntime.RoamingNpcsEnabled && SessionEvents.Enabled(SessionRules.Roamers);
             int wantedCount = enabled ? Mathf.Clamp(ModRuntime.RoamingNpcCount, 0, Zones.Length) : 0;
 
             if (!enabled || wantedCount == 0)
@@ -250,55 +253,15 @@ namespace SummerSync.Unity.World
                 {
                     initializedForWorld = true;
                     lastWantedCount = wantedCount;
-                    ambientSpawnTimer = AmbientSpawnInterval;
                 }
             }
 
             if (dt <= 0f || roamers.Count == 0) return;
 
             Vector3 playerPos = localPlayer.position;
-            Camera cam = Camera.main;
-            Vector3 playerForward = cam != null ? cam.transform.forward : localPlayer.forward;
-            int aliveNearby = 0;
-            bool deadNearbySoon = false;
-
             for (int i = 0; i < roamers.Count; i++)
             {
-                Roamer r = roamers[i];
-                UpdateRoamer(r, dt, localPlayer, playerPos, playerForward, playerDying);
-
-                float homeDistSqr = (r.HomeCenter - playerPos).sqrMagnitude;
-                float posDistSqr = (r.Position - playerPos).sqrMagnitude;
-                if (!r.Dead && posDistSqr <= NearbyCheckRadius * NearbyCheckRadius)
-                {
-                    aliveNearby++;
-                }
-                else if (r.Dead && (homeDistSqr <= (NearbyCheckRadius + 25f) * (NearbyCheckRadius + 25f)
-                    || posDistSqr <= (NearbyCheckRadius + 25f) * (NearbyCheckRadius + 25f))
-                    && r.RespawnTimer <= 20f)
-                {
-                    deadNearbySoon = true;
-                }
-            }
-
-            // If the area around the player has zero alive roaming NPCs (e.g. player killed them all or drove
-            // to a quiet stretch), bring a fresh NPC in naturally after ~1 minute so the world stays alive.
-            if (aliveNearby > 0)
-            {
-                ambientSpawnTimer = UnityEngine.Random.Range(RespawnDelayMin, RespawnDelayMax);
-            }
-            else if (!playerDying)
-            {
-                ambientSpawnTimer -= dt;
-                if (ambientSpawnTimer <= 0f)
-                {
-                    if (!deadNearbySoon)
-                    {
-                        TrySpawnAmbientNearPlayer(playerPos, playerForward);
-                    }
-
-                    ambientSpawnTimer = UnityEngine.Random.Range(RespawnDelayMin, RespawnDelayMax);
-                }
+                UpdateRoamer(roamers[i], dt, localPlayer, playerPos, playerDying);
             }
         }
 
@@ -336,16 +299,9 @@ namespace SummerSync.Unity.World
                     continue;
                 }
 
-                Vector3 center = anchor.position + zone.Offset;
+                Vector3 center = anchor.position + Vector3.ClampMagnitude(zone.Offset, 16f);
                 Vector3 groundPos;
-                if (!TrySnapGround(center, out groundPos))
-                {
-                    groundPos = anchor.position + new Vector3(zone.Offset.x * 0.35f, 0f, zone.Offset.z * 0.35f);
-                    if (!TrySnapGround(groundPos, out groundPos))
-                    {
-                        continue;
-                    }
-                }
+                if (!TryLandmarkSpot(center, anchor.position.y, z, out groundPos)) continue;
 
                 int lookIdx = availableLooks.Contains(zone.PreferredLook)
                     ? zone.PreferredLook
@@ -377,16 +333,16 @@ namespace SummerSync.Unity.World
                 col.isTrigger = false;
 
                 RoamingNpcHitbox hb = hitObj.AddComponent<RoamingNpcHitbox>();
-                hb.SlotIndex = created;
+                hb.SlotIndex = z;
                 hb.Owner = this;
 
                 uint seed = (uint)(0x55AA1234u + (z + 1) * 2654435761u);
                 var r = new Roamer
                 {
-                    Slot = created,
+                    Slot = z,
                     OriginalHome = groundPos,
                     HomeCenter = groundPos,
-                    WanderRadius = zone.WanderRadius,
+                    WanderRadius = Mathf.Min(zone.WanderRadius, 12f),
                     Model = model,
                     HitboxObj = hitObj,
                     Collider = col,
@@ -395,6 +351,7 @@ namespace SummerSync.Unity.World
                     Yaw = NextFloat(ref seed) * 360f,
                     Hp = 100f,
                     PauseTimer = 0.5f + NextFloat(ref seed) * 2.5f,
+                    Deferred = (z % 10) * 0.02f,
                     Rng = seed,
                 };
 
@@ -402,6 +359,7 @@ namespace SummerSync.Unity.World
                 PickNewWaypoint(r);
                 model.Place(new PlayerPose(r.Position.x, r.Position.y, r.Position.z, r.Yaw, 0f, 1.65f), Vector3.zero, 0.02f, float.NaN, null);
                 roamers.Add(r);
+                byZone[z] = r;
                 created++;
             }
 
@@ -414,7 +372,7 @@ namespace SummerSync.Unity.World
             return false;
         }
 
-        private void UpdateRoamer(Roamer r, float dt, Transform localPlayer, Vector3 playerPos, Vector3 playerForward, bool playerDying)
+        private void UpdateRoamer(Roamer r, float dt, Transform localPlayer, Vector3 playerPos, bool playerDying)
         {
             if (r.Model == null || !r.Model.IsAlive) return;
 
@@ -443,7 +401,7 @@ namespace SummerSync.Unity.World
 
                 if (r.RespawnTimer <= 0f)
                 {
-                    RespawnRoamer(r, playerPos, playerForward);
+                    RespawnRoamer(r, playerPos);
                 }
 
                 return;
@@ -452,6 +410,7 @@ namespace SummerSync.Unity.World
             float distSqr = (r.Position - playerPos).sqrMagnitude;
             if (distSqr > MaxActiveDistance * MaxActiveDistance)
             {
+                r.Deferred = 0f;
                 if (r.GunDrawn && !r.RemoteGunDrawn)
                 {
                     DisarmRoamer(r, true);
@@ -459,6 +418,14 @@ namespace SummerSync.Unity.World
 
                 return;
             }
+
+            if (distSqr > 65f * 65f && !r.GunDrawn && !r.RemoteGunDrawn && !r.ButtBoosted && r.PanicTimer <= 0f)
+            {
+                r.Deferred += dt;
+                if (r.Deferred < 0.20f) return;
+                dt = Mathf.Min(r.Deferred, 0.25f);
+            }
+            r.Deferred = 0f;
 
             // If a peer triggered a remote armed gun display on this roamer, animate it until player gets close or peer stops.
             if (r.RemoteGunDrawn && !r.GunDrawn)
@@ -555,8 +522,8 @@ namespace SummerSync.Unity.World
         {
             basePos = Vector3.zero;
             rot = Quaternion.identity;
-            if (slot < 0 || slot >= roamers.Count) return false;
-            Roamer r = roamers[slot];
+            if (slot < 0 || slot >= byZone.Length || byZone[slot] == null) return false;
+            Roamer r = byZone[slot];
             if (r.Dead || r.Model == null || !r.Model.IsAlive) return false;
 
             Vector3 fwd = new Vector3(Mathf.Sin(r.Yaw * Mathf.Deg2Rad), 0f, Mathf.Cos(r.Yaw * Mathf.Deg2Rad));
@@ -569,8 +536,8 @@ namespace SummerSync.Unity.World
 
         public void SetRoamerButtBoost(int slot, bool active, bool turbo)
         {
-            if (slot < 0 || slot >= roamers.Count) return;
-            Roamer r = roamers[slot];
+            if (slot < 0 || slot >= byZone.Length || byZone[slot] == null) return;
+            Roamer r = byZone[slot];
             r.ButtBoosted = active;
             r.ButtBoostTurbo = turbo;
             if (active && !r.Dead)
@@ -973,10 +940,14 @@ namespace SummerSync.Unity.World
             }
         }
 
-        private static bool IsPlayerDying()
+        private bool IsPlayerDying()
         {
-            GameObject systems = GameObject.Find("/Systems");
-            Transform death = systems == null ? null : systems.transform.Find("Death");
+            if (death == null && Time.unscaledTime >= nextDeathLook)
+            {
+                nextDeathLook = Time.unscaledTime + 2f;
+                GameObject systems = GameObject.Find("/Systems");
+                death = systems == null ? null : systems.transform.Find("Death");
+            }
             return death != null && death.gameObject.activeSelf;
         }
 
@@ -1015,8 +986,8 @@ namespace SummerSync.Unity.World
 
         public void DamageNpc(int slot, Vector3 hitPoint, Vector3 direction, float damage, float impulse)
         {
-            if (slot < 0 || slot >= roamers.Count) return;
-            Roamer r = roamers[slot];
+            if (slot < 0 || slot >= byZone.Length || byZone[slot] == null) return;
+            Roamer r = byZone[slot];
             if (r.Dead || r.Model == null || !r.Model.IsAlive) return;
 
             bool headshot = hitPoint.y > r.Position.y + 1.38f;
@@ -1052,8 +1023,8 @@ namespace SummerSync.Unity.World
 
         public void BlastNpc(int slot, Vector3 center, float radius, float force)
         {
-            if (slot < 0 || slot >= roamers.Count) return;
-            Roamer r = roamers[slot];
+            if (slot < 0 || slot >= byZone.Length || byZone[slot] == null) return;
+            Roamer r = byZone[slot];
             if (r.Model == null || !r.Model.IsAlive) return;
 
             Vector3 diff = (r.Position + Vector3.up * 0.9f) - center;
@@ -1158,8 +1129,15 @@ namespace SummerSync.Unity.World
             }
         }
 
-        private void RespawnRoamer(Roamer r, Vector3 playerPos, Vector3 playerForward)
+        private void RespawnRoamer(Roamer r, Vector3 playerPos)
         {
+            Vector3 spot;
+            if (!TryLandmarkSpot(r.OriginalHome, r.OriginalHome.y, r.Slot + r.DeathSeq, out spot) || (spot - playerPos).sqrMagnitude < 12f * 12f)
+            {
+                r.RespawnTimer = 4f;
+                return;
+            }
+
             DisarmRoamer(r, false);
 
             if (r.FallBody != null)
@@ -1177,29 +1155,13 @@ namespace SummerSync.Unity.World
             r.Hp = 100f;
             r.PanicTimer = 0f;
             r.PauseTimer = 0.6f;
+            r.Deferred = 0f;
             if (r.Collider != null) r.Collider.enabled = true;
 
             RollArmedStatus(r);
 
-            Vector3 spawnPos;
-            bool playerNearHome = (r.HomeCenter - playerPos).sqrMagnitude <= 160f * 160f;
-            if (playerNearHome && TryPickSpawnAroundPlayer(playerPos, playerForward, r.Slot, 30f, 58f, out spawnPos))
-            {
-                r.Position = spawnPos;
-            }
-            else
-            {
-                r.HomeCenter = r.OriginalHome;
-                Vector3 candidate = r.HomeCenter + new Vector3(
-                    UnityEngine.Random.Range(-14f, 14f),
-                    0f,
-                    UnityEngine.Random.Range(-14f, 14f));
-                Vector3 snapped;
-                r.Position = (TrySnapGround(candidate, out snapped) && snapped.y >= WaterLevelY)
-                    ? snapped
-                    : r.HomeCenter;
-            }
-
+            r.HomeCenter = r.OriginalHome;
+            r.Position = spot;
             r.Yaw = UnityEngine.Random.Range(0f, 360f);
             r.Model.Root.position = r.Position;
             r.Model.Root.rotation = Quaternion.Euler(0f, r.Yaw, 0f);
@@ -1209,99 +1171,28 @@ namespace SummerSync.Unity.World
             PublishRoamerState(r);
         }
 
-        private void TrySpawnAmbientNearPlayer(Vector3 playerPos, Vector3 playerForward)
+        private bool TryLandmarkSpot(Vector3 center, float height, int seed, out Vector3 spot)
         {
-            // Pick the farthest distant idle roamer (> 220 m away, alive, not in combat) and bring them
-            // smoothly into the player's neighborhood so the world never goes empty after kills.
-            Roamer best = null;
-            float bestDistSqr = 220f * 220f;
-            for (int i = 0; i < roamers.Count; i++)
+            for (int n = 0; n < 12; n++)
             {
-                Roamer r = roamers[i];
-                if (r.Dead || r.GunDrawn || r.RemoteGunDrawn || r.Model == null || !r.Model.IsAlive) continue;
-                float d2 = (r.Position - playerPos).sqrMagnitude;
-                if (d2 > bestDistSqr)
-                {
-                    bestDistSqr = d2;
-                    best = r;
-                }
+                float angle = (n + seed) * 2.39996f;
+                Vector3 probe = center + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * (n * 0.8f);
+                if (!TrySnapGround(probe, out spot) || Mathf.Abs(spot.y - height) > 5f) continue;
+                if (OverlapsSolid(spot + Vector3.up * 0.45f) || OverlapsSolid(spot + Vector3.up * 1.32f)) continue;
+                return true;
             }
 
-            if (best == null) return;
-
-            Vector3 spawnPos;
-            if (!TryPickSpawnAroundPlayer(playerPos, playerForward, best.Slot, 36f, 64f, out spawnPos))
-            {
-                return;
-            }
-
-            DisarmRoamer(best, false);
-            best.Model.Hide();
-            best.HomeCenter = spawnPos;
-            best.Position = spawnPos;
-            best.Hp = 100f;
-            best.PanicTimer = 0f;
-            best.PauseTimer = 0.4f;
-            best.Yaw = Mathf.Atan2(playerPos.x - spawnPos.x, playerPos.z - spawnPos.z) * Mathf.Rad2Deg
-                + UnityEngine.Random.Range(-40f, 40f);
-            RollArmedStatus(best);
-            PickNewWaypoint(best);
-            best.Model.Root.position = best.Position;
-            best.Model.Root.rotation = Quaternion.Euler(0f, best.Yaw, 0f);
-            best.Model.Place(new PlayerPose(best.Position.x, best.Position.y, best.Position.z, best.Yaw, 0f, 1.65f), Vector3.zero, 0.02f, float.NaN, null);
+            spot = Vector3.zero;
+            return false;
         }
 
-        private bool TryPickSpawnAroundPlayer(Vector3 playerPos, Vector3 playerForward, int ignoreSlot, float minDist, float maxDist, out Vector3 result)
+        private static bool OverlapsSolid(Vector3 center)
         {
-            result = playerPos;
-            Vector3 flatFwd = new Vector3(playerForward.x, 0f, playerForward.z);
-            if (flatFwd.sqrMagnitude > 0.001f) flatFwd.Normalize();
-            else flatFwd = Vector3.forward;
-
-            // Try spots outside the player's direct forward view cone first so NPCs don't pop right in front of them.
-            for (int pass = 0; pass < 2; pass++)
+            Collider[] overlaps = Physics.OverlapSphere(center, 0.34f);
+            for (int i = 0; i < overlaps.Length; i++)
             {
-                for (int attempt = 0; attempt < 14; attempt++)
-                {
-                    float angle = UnityEngine.Random.Range(0f, 6.283185f);
-                    float dist = UnityEngine.Random.Range(minDist, maxDist);
-                    Vector3 dir = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
-
-                    if (pass == 0 && Vector3.Dot(dir, flatFwd) > 0.45f)
-                    {
-                        continue;
-                    }
-
-                    Vector3 probe = playerPos + dir * dist;
-                    Vector3 snapped;
-                    if (!TrySnapGround(probe, out snapped) || snapped.y < WaterLevelY)
-                    {
-                        continue;
-                    }
-
-                    if (Mathf.Abs(snapped.y - playerPos.y) > 7.5f)
-                    {
-                        continue;
-                    }
-
-                    // Keep NPCs sparse: never spawn right on top of another alive roamer.
-                    bool tooClose = false;
-                    for (int i = 0; i < roamers.Count; i++)
-                    {
-                        Roamer other = roamers[i];
-                        if (other.Slot == ignoreSlot || other.Dead) continue;
-                        if ((other.Position - snapped).sqrMagnitude < 20f * 20f)
-                        {
-                            tooClose = true;
-                            break;
-                        }
-                    }
-
-                    if (tooClose) continue;
-
-                    result = snapped;
-                    return true;
-                }
+                Collider col = overlaps[i];
+                if (col != null && !col.isTrigger) return true;
             }
 
             return false;
@@ -1394,6 +1285,16 @@ namespace SummerSync.Unity.World
             }
 
             return true;
+        }
+
+        internal void ShowDriveBy(Vector3 from, Vector3 to, bool affected)
+        {
+            SpawnNpcTracer(from, to, false);
+            AudioSource.PlayClipAtPoint(WeaponAudio.ShotFor(WeaponId.Pistol), from, 0.7f);
+            if (affected && localPlayerHp > 1f)
+            {
+                ApplyDamageToLocalPlayer(Mathf.Min(18f, localPlayerHp - 1f), (to - from).normalized);
+            }
         }
 
         private void SpawnNpcTracer(Vector3 start, Vector3 end, bool shotgunPellet)
@@ -1523,7 +1424,7 @@ namespace SummerSync.Unity.World
                 float dist = (0.25f + NextFloat(ref r.Rng) * 0.75f) * r.WanderRadius;
                 Vector3 candidate = r.HomeCenter + new Vector3(Mathf.Cos(angle) * dist, 0f, Mathf.Sin(angle) * dist);
                 Vector3 snapped;
-                if (TrySnapGround(candidate, out snapped) && snapped.y >= WaterLevelY)
+                if (TrySnapGround(candidate, out snapped) && Mathf.Abs(snapped.y - r.HomeCenter.y) <= 2f)
                 {
                     r.Target = snapped;
                     return;
@@ -1533,35 +1434,45 @@ namespace SummerSync.Unity.World
             r.Target = r.HomeCenter;
         }
 
-        private static bool TrySnapGround(Vector3 probe, out Vector3 ground)
+        private bool TrySnapGround(Vector3 probe, out Vector3 ground)
         {
             ground = probe;
-            RaycastHit[] hits = Physics.RaycastAll(new Vector3(probe.x, probe.y + 45f, probe.z), Vector3.down, 110f);
+            var origin = new Vector3(probe.x, probe.y + 6f, probe.z);
+            RaycastHit nearest;
+            if (!Physics.Raycast(origin, Vector3.down, out nearest, 14f)) return false;
+            if (IsGroundHit(nearest))
+            {
+                ground = nearest.point;
+                return true;
+            }
+
+            RaycastHit[] hits = Physics.RaycastAll(origin, Vector3.down, 14f);
             float bestDist = float.MaxValue;
             bool found = false;
             for (int i = 0; i < hits.Length; i++)
             {
-                Collider col = hits[i].collider;
-                if (col == null || col.isTrigger) continue;
-                if (col.GetComponent<RoamingNpcHitbox>() != null) continue;
-                if (hits[i].normal.y < 0.72f) continue;
-                if (hits[i].point.y < WaterLevelY) continue;
-                if (col.GetComponentInParent<Drivetrain>() != null) continue;
-                string cname = col.name.ToLowerInvariant();
-                if (cname.Contains("roof") || cname.Contains("tree") || cname.Contains("bush") || cname.Contains("fence"))
-                {
-                    continue;
-                }
-
-                if (hits[i].distance < bestDist)
-                {
-                    bestDist = hits[i].distance;
-                    ground = hits[i].point;
-                    found = true;
-                }
+                RaycastHit hit = hits[i];
+                if (hit.distance >= bestDist || !IsGroundHit(hit)) continue;
+                bestDist = hit.distance;
+                ground = hit.point;
+                found = true;
             }
 
             return found;
+        }
+
+        private bool IsGroundHit(RaycastHit hit)
+        {
+            Collider col = hit.collider;
+            if (col == null || col.isTrigger || col.attachedRigidbody != null || col is CharacterController) return false;
+            if (hit.normal.y < 0.72f || hit.point.y < WaterLevelY) return false;
+            if (col.GetComponent<RoamingNpcHitbox>() != null || (player != null && col.transform.IsChildOf(player))) return false;
+            if (col.GetComponentInParent<Drivetrain>() != null) return false;
+            string name = col.name;
+            return name.IndexOf("roof", StringComparison.OrdinalIgnoreCase) < 0
+                && name.IndexOf("tree", StringComparison.OrdinalIgnoreCase) < 0
+                && name.IndexOf("bush", StringComparison.OrdinalIgnoreCase) < 0
+                && name.IndexOf("fence", StringComparison.OrdinalIgnoreCase) < 0;
         }
 
         private static Transform FindAnchor(string path)
@@ -1613,12 +1524,12 @@ namespace SummerSync.Unity.World
             }
 
             int slot;
-            if (!int.TryParse(key.Substring(TallyPrefix.Length), out slot) || slot < 0 || slot >= roamers.Count)
+            if (!int.TryParse(key.Substring(TallyPrefix.Length), out slot) || slot < 0 || slot >= byZone.Length || byZone[slot] == null)
             {
                 return;
             }
 
-            Roamer r = roamers[slot];
+            Roamer r = byZone[slot];
             if (values[0] != 0 && values[1] > r.DeathSeq && !r.Dead)
             {
                 r.DeathSeq = values[1] - 1;
@@ -1667,6 +1578,7 @@ namespace SummerSync.Unity.World
             }
 
             roamers.Clear();
+            Array.Clear(byZone, 0, byZone.Length);
             for (int i = 0; i < npcTracers.Count; i++)
             {
                 if (npcTracers[i].Go != null) UnityEngine.Object.Destroy(npcTracers[i].Go);

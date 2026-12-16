@@ -69,6 +69,7 @@ namespace SummerSync.Unity.World
         private const double BodyLongestSeconds = 900.0;
         private const double FadeSeconds = 1.5;
         private const double DarkSeconds = 1.5;
+        private const double RespawnChoiceSeconds = 10.0;
 
         // The longest the game's death can take before the newspaper (the crash's is five seconds): after that the mod holds it.
         private const double LongestDying = 12.0;
@@ -125,6 +126,9 @@ namespace SummerSync.Unity.World
         private double dyingSince = double.NaN;
         private double heldAt = double.NaN;
         private double backAt = double.NaN;
+        private ushort lastVehicle;
+        private Transform lastVehicleRoot;
+        private double vehicleFallbackUntil;
         private string dyingWhere;
         private Texture2D black;
 
@@ -161,6 +165,16 @@ namespace SummerSync.Unity.World
         public bool Dying
         {
             get { return !double.IsNaN(dyingSince) && double.IsNaN(backAt); }
+        }
+
+        internal bool LocalDying
+        {
+            get { return Dying || (machine != null && machine.gameObject.activeSelf); }
+        }
+
+        internal bool IsDead(byte id)
+        {
+            return bodies.ContainsKey(id);
         }
 
         /// <summary>Once per frame, after the players are placed. <paramref name="localPlayer"/> is null without a world.</summary>
@@ -206,6 +220,35 @@ namespace SummerSync.Unity.World
                 WakeAtHome();
             }
 
+            if (current != null && !LocalDying)
+            {
+                ushort vehicle;
+                int seat;
+                Vector3 at;
+                vehicles.WhereLocalPlayerIs(out vehicle, out seat, out at);
+                RememberVehicle(vehicle);
+            }
+
+            if (vehicles.TakePedestrianHit(player) && SessionEvents.Enabled(SessionRules.RunOvers)
+                && current != null && !current.CatchingUp && manager.Session != null
+                && manager.Session.State == SessionState.Connected && (manager.Mode == NetworkMode.Host || manager.Mode == NetworkMode.Client)
+                && double.IsNaN(dyingSince) && player.parent == null)
+            {
+                ushort vehicle;
+                int seat;
+                Vector3 at;
+                vehicles.WhereLocalPlayerIs(out vehicle, out seat, out at);
+                if (vehicle == 0)
+                {
+                    dyingWhere = "on foot, struck by a vehicle";
+                    Tell(0, 0, at, player.eulerAngles.y);
+                    dyingSince = heldAt = clock;
+                    backAt = double.NaN;
+                    vehicles.NoteLocalDeath();
+                    StopLocalPlayer();
+                }
+            }
+
             if (Dying)
             {
                 if (double.IsNaN(heldAt) && now - dyingSince >= LongestDying)
@@ -215,7 +258,16 @@ namespace SummerSync.Unity.World
 
                 if (!double.IsNaN(heldAt) && now - heldAt >= FadeSeconds + DarkSeconds)
                 {
-                    ComeBack();
+                    bool choice = CanChooseVehicle();
+                    if (choice && Input.GetKeyDown(KeyCode.Alpha2))
+                    {
+                        ComeBack(true);
+                    }
+                    else if (!choice || Input.GetKeyDown(KeyCode.Alpha1)
+                        || now - heldAt >= FadeSeconds + DarkSeconds + RespawnChoiceSeconds)
+                    {
+                        ComeBack();
+                    }
                 }
             }
 
@@ -231,7 +283,17 @@ namespace SummerSync.Unity.World
         /// <summary>The screen while a player who died in a session waits to come back: black, fading in and out. From OnGUI only.</summary>
         public void OnGUI()
         {
-            if (double.IsNaN(heldAt) || Event.current.type != EventType.Repaint)
+            if (Event.current.type != EventType.Repaint)
+            {
+                return;
+            }
+
+            if (clock < vehicleFallbackUntil)
+            {
+                DrawRespawnBox("Couldn't respawn beside the vehicle.\nYou respawned at home.", 54f);
+            }
+
+            if (double.IsNaN(heldAt))
             {
                 return;
             }
@@ -256,6 +318,31 @@ namespace SummerSync.Unity.World
             GUI.color = new Color(0f, 0f, 0f, (float)alpha);
             GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), black);
             GUI.color = was;
+            if (Dying && clock - heldAt >= FadeSeconds + DarkSeconds && CanChooseVehicle())
+            {
+                DrawRespawnBox("Respawn\n[1] Home (default)   [2] Beside last vehicle\nThe vehicle must be parked with room beside it.", 74f);
+            }
+        }
+
+        private static void DrawRespawnBox(string text, float height)
+        {
+            float width = Mathf.Min(400f, Screen.width - 16f);
+            GUI.Box(new Rect((Screen.width - width) * 0.5f, (Screen.height - height) * 0.5f, width, height), text);
+        }
+
+        private void RememberVehicle(ushort vehicle)
+        {
+            Transform root = vehicle == 0 ? null : vehicles.RootOf(vehicle);
+            if (root == null) return;
+            lastVehicle = vehicle;
+            lastVehicleRoot = root;
+        }
+
+        private bool CanChooseVehicle()
+        {
+            return current != null && current == manager.Tallies && manager.Session != null
+                && manager.Session.State == SessionState.Connected && lastVehicleRoot != null
+                && vehicles.RootOf(lastVehicle) == lastVehicleRoot;
         }
 
         /// <summary>
@@ -269,6 +356,9 @@ namespace SummerSync.Unity.World
                 ComeBack();
             }
 
+            lastVehicle = 0;
+            lastVehicleRoot = null;
+            vehicleFallbackUntil = 0;
             foreach (KeyValuePair<byte, Body> body in bodies)
             {
                 players.SetDead(body.Key, null);
@@ -374,13 +464,14 @@ namespace SummerSync.Unity.World
             int seat;
             Vector3 at;
             vehicles.WhereLocalPlayerIs(out vehicle, out seat, out at);
+            if (inSession && !forGood) RememberVehicle(vehicle);
             dyingWhere = vehicle != 0 ? "in vehicle " + vehicle + (seat == DriverSeat ? ", at the wheel" : seat > 0 ? ", seat " + seat : ", standing") : "on foot";
             log.Info(
                 LogCategory.Player,
                 "Deaths: the local player died " + dyingWhere
                 + (forGood
                     ? "; the world has permanent death: the game's way."
-                    : inSession ? "; no permanent death, in a session: the game's death up to the newspaper, then awake at home without the main menu."
+                    : inSession ? "; no permanent death, in a session: the game's death up to the newspaper, then respawn without the main menu."
                     : "; no permanent death: the game's way, and back into the world from the main menu."));
             Tell(vehicle, seat, at, player == null || vehicle != 0 ? 0f : player.eulerAngles.y);
             if (forGood)
@@ -402,8 +493,12 @@ namespace SummerSync.Unity.World
             backAt = double.NaN;
             vehicles.NoteLocalDeath();
             NoteWhatDeathMoves();
-            HoldBackTheEnd();
+            HoldBackTheEnd(vehicle == 0 ? null : vehicles.RootOf(vehicle));
+            StopLocalPlayer();
+        }
 
+        private void StopLocalPlayer()
+        {
             // The player's capsule stays where they died, out of everything's way, until they are back.
             CharacterController controller = player == null ? null : player.GetComponent<CharacterController>();
             if (controller != null)
@@ -420,7 +515,7 @@ namespace SummerSync.Unity.World
 
         // The actions of the death that end the world: the player's controller destroyed, the player switched off. Held back
         // for this death; on again when the player is back.
-        private void HoldBackTheEnd()
+        private void HoldBackTheEnd(Transform vehicle)
         {
             GameObject savedPlayer = Variable(PlayerVariable);
             if (savedPlayer == null && player != null)
@@ -448,9 +543,12 @@ namespace SummerSync.Unity.World
                     }
                     else
                     {
-                        // The player switched off once the camera hangs from the dead body.
                         var activate = action as ActivateGameObject;
-                        ends = activate != null && !activate.activate.Value && machine.Fsm.GetOwnerDefaultTarget(activate.gameObject) == savedPlayer;
+                        if (activate != null && !activate.activate.Value)
+                        {
+                            GameObject target = machine.Fsm.GetOwnerDefaultTarget(activate.gameObject);
+                            ends = target != null && (target == savedPlayer || (vehicle != null && target.transform == vehicle));
+                        }
                     }
 
                     if (ends)
@@ -591,7 +689,7 @@ namespace SummerSync.Unity.World
                 machine.SendEvent(HoldEvent);
             }
 
-            log.Info(LogCategory.Player, "Deaths: " + why + "; the screen goes black and the player wakes up at home.");
+            log.Info(LogCategory.Player, "Deaths: " + why + "; the screen goes black before respawn.");
         }
 
         // The game's way without permanent death, right before it saves the dead player: the rest of the needs as at the start.
@@ -603,7 +701,7 @@ namespace SummerSync.Unity.World
 
         // Up from a death in a session: what the death moved back where it was, out of the vehicle, at home, the needs as the
         // game sets them.
-        private void ComeBack()
+        private void ComeBack(bool returnToVehicle = false)
         {
             backAt = clock;
             if (double.IsNaN(heldAt))
@@ -654,6 +752,7 @@ namespace SummerSync.Unity.World
             }
 
             SetNeeds(ComeBackNeeds.Length);
+            bool returnedToVehicle = false;
             if (player != null)
             {
                 if (!player.gameObject.activeSelf)
@@ -661,7 +760,19 @@ namespace SummerSync.Unity.World
                     player.gameObject.SetActive(true);
                 }
 
-                PutAtHome(player);
+                Vector3 place;
+                float facing;
+                if (returnToVehicle && CanChooseVehicle()
+                    && vehicles.TryRespawnBeside(lastVehicle, lastVehicleRoot, player, out place, out facing))
+                {
+                    PutOnFoot(player, place, facing);
+                    returnedToVehicle = true;
+                }
+                else
+                {
+                    PutAtHome(player);
+                    if (returnToVehicle) vehicleFallbackUntil = clock + 5;
+                }
             }
 
             FsmBool stop = FsmVariables.GlobalVariables.FindFsmBool("PlayerStop");
@@ -682,7 +793,8 @@ namespace SummerSync.Unity.World
             log.Info(
                 LogCategory.Player,
                 resumed + "Deaths: the local player, dead " + (dyingWhere ?? "somewhere") + " " + (clock - dyingSince).ToString("0.0", CultureInfo.InvariantCulture)
-                + " s ago, wakes up at home with the needs the game gives a dead player; " + moved + " thing(s) the death had moved put back; " + vehicleDone + ".");
+                + " s ago, wakes up " + (returnedToVehicle ? "beside their vehicle" : returnToVehicle ? "at home (no clear place beside the vehicle)" : "at home")
+                + " with the needs the game gives a dead player; " + moved + " thing(s) the death had moved put back; " + vehicleDone + ".");
         }
 
         // Whether the game has put the player where it loads them ("WaitPlayer" ends in "Activate game").
@@ -720,6 +832,11 @@ namespace SummerSync.Unity.World
         /// <summary>The player at home, where a new game starts, on foot and facing the way a new game does.</summary>
         public static void PutAtHome(Transform player)
         {
+            PutOnFoot(player, HomePlace, HomeFacing);
+        }
+
+        private static void PutOnFoot(Transform player, Vector3 place, float facing)
+        {
             CharacterController controller = player.GetComponent<CharacterController>();
             if (controller != null)
             {
@@ -727,8 +844,8 @@ namespace SummerSync.Unity.World
             }
 
             player.parent = null;
-            player.position = HomePlace;
-            player.rotation = Quaternion.Euler(0f, HomeFacing, 0f);
+            player.position = place;
+            player.rotation = Quaternion.Euler(0f, facing, 0f);
             if (controller != null)
             {
                 controller.enabled = true;
